@@ -38,6 +38,8 @@ BT::PortsList PickTagBT::providedPorts()
     // Opcional: mesa da estacao ("Mesa15", "MesaSh"...). Vazio = mesa
     // comum. A prateleira tem sequencia propria no no de pick.
     BT::InputPort<std::string>("table_pose"),
+    // Opcional (2026-11-28): estacao do pick; a SH_1 usa outra fase 1.
+    BT::InputPort<std::string>("ws"),
     // Fila de alcance: tentativa FINAL na estacao? Porta AUSENTE => true
     // (XML antigo = comportamento de sempre). Dentro de uma <ReachQueue> vem
     // de {rq_<g>_final} e comeca em false: alvo visto sem IK faz o server
@@ -71,6 +73,8 @@ BT::NodeStatus PickTagBT::onStart()
 
   std::string table_pose;
   getInput("table_pose", table_pose);   // opcional: ausente = mesa comum
+  std::string ws;
+  getInput("ws", ws);                   // opcional: ausente = vazio
 
   // Porta ausente (ou sem valor no blackboard) => true: comportamento antigo.
   final_attempt_ = true;
@@ -113,6 +117,7 @@ BT::NodeStatus PickTagBT::onStart()
   PickTag::Goal goal_msg;
   goal_msg.tag_frame = tag_frame;
   goal_msg.table_pose = table_pose;
+  goal_msg.ws = ws;
   goal_msg.final_attempt = final_attempt_;
 
   // Watchdog: rearma a cada feedback de stage. Acao saudavel publica stage

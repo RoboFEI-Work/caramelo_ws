@@ -132,14 +132,17 @@
         <joint name="manip_joint4" value="1.8151"/>
         <joint name="manip_joint5" value="1.5708"/>
     </group_state>
-    <!-- 2026-11-24 (operador): container1 = j1 -68, j2 12, j3 76, j4 83, j5 -71 graus
-         (antes -70 na 1a mudanca de hoje; originalmente -65, 12, 82, 80, -58). -->
+    <!-- 2026-11-28 (operador, RViz): container1 = j1 -70, j2 9, j3 83, j4 79, j5 -71 graus
+         (antes -70, 8, 84, 76, -71; antes disso -70, 8, 84, 80, -71; e antes disso -70, 12, 78, 85, -71).
+         2026-11-28 (operador): container1 = j1 -70, j2 12, j3 78, j4 85, j5 -71 graus
+         (j3 76 -> 78 pelo RViz do operador, j4 83 -> 85; antes -68, 12, 76, 83, -71; no caramelo.srdf o grupo arm estava com
+         j1 "-1,186824" (virgula) e -68, 13, 78, 87, -67 do commit "ajuste ct1"). -->
     <group_state name="container1" group="arm">
-        <joint name="manip_joint1" value="-1,186824"/>
-        <joint name="manip_joint2" value="0.22689"/>
-        <joint name="manip_joint3" value="1.36136"/>
-        <joint name="manip_joint4" value="1.51844"/>
-        <joint name="manip_joint5" value="-1.16937"/>
+        <joint name="manip_joint1" value="-1.22173"/>
+        <joint name="manip_joint2" value="0.15708"/>
+        <joint name="manip_joint3" value="1.44862"/>
+        <joint name="manip_joint4" value="1.37881"/>
+        <joint name="manip_joint5" value="-1.23918"/>
     </group_state>
     <!-- 2026-11-24 (operador): container2 = j1 -91, j2 -4, j3 96, j4 70, j5 -94 graus
          (antes -91, 0, 96, 73, -94). -->
@@ -385,10 +388,10 @@
         <joint name="manip_joint7" value="-0.2265"/>
     </group_state>
     <group_state name="container1" group="arm_with_gripper">
-        <joint name="manip_joint1" value="-1.18682"/>
-        <joint name="manip_joint2" value="0.20944"/>
-        <joint name="manip_joint3" value="1.32645"/>
-        <joint name="manip_joint4" value="1.44862"/>
+        <joint name="manip_joint1" value="-1.22173"/>
+        <joint name="manip_joint2" value="0.15708"/>
+        <joint name="manip_joint3" value="1.44862"/>
+        <joint name="manip_joint4" value="1.37881"/>
         <joint name="manip_joint5" value="-1.23918"/>
         <joint name="manip_joint6" value="-0.2265"/>
         <joint name="manip_joint7" value="-0.2265"/>

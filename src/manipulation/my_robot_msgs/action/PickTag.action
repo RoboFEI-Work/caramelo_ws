@@ -16,6 +16,10 @@ bool final_attempt
 # Se a tag sumir da camera (deteccao + varredura falham), as tentativas
 # seguintes pegam por este frame. Vazio = comportamento de sempre.
 string fallback_frame
+# 2026-11-28: estacao do pick (SH_1, WS_2...), do 'ws' da acao ou do ultimo
+# goto. Vazio = desconhecida. Hoje so' escolhe a postura da fase 1 da
+# prateleira (shelf_fase1_baixa_ws no no de pick).
+string ws
 
 ---
 bool success

@@ -55,6 +55,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import Float64, String
+from std_srvs.srv import Trigger
 import tf2_ros
 
 # Helpers compartilhados de docking (carregam docking.yaml por pasta de mapa).
@@ -696,7 +697,11 @@ class DockAlignNode(Node):
         # 2026-11-12 (pedido do operador): na SHELF o nudge nao recua antes
         # do lateral — so' anda de lado (a estante fica mais perto que
         # lateral_min_front; o limite ali passa a ser hard_min_face_dist).
-        self.declare_parameter("nudge_lateral_only_dock_prefixes", ["SH"])
+        # 2026-11-29 (operador: "na PP ele esta dando re [...] e depois nao ta se
+        # aproximando"): PP tambem. Na PP_2 o recuo de 7 cm antes de cada
+        # lateral nunca voltava; na 2a passada o furo ficou a 0,446 m e a IK
+        # com a garra vertical nao alcancou.
+        self.declare_parameter("nudge_lateral_only_dock_prefixes", ["SH", "PP"])
         self.declare_parameter("nudge_backoff_margin", 0.03)   # folga acima de lateral_min_front
         self.declare_parameter("nudge_backoff_max", 0.12)      # recuo maximo (m)
         self.declare_parameter("nudge_backoff_coast", 0.06)    # coast da re (ESC retem ~0,5 s)
@@ -1101,6 +1106,25 @@ class DockAlignNode(Node):
             cancel_callback=lambda _g: CancelResponse.ACCEPT,
             callback_group=self._cb_group,
         )
+        # 2026-11-29 (operador: "na shelf ele precisa ficar 8cm mais distante pro
+        # pick, entao se ele der o dock mt perto, ele precisa dar um pouco de re";
+        # o place da shelf fica na distancia do docking): o pick da shelf chama
+        # isto antes de mexer o braco. Re em linha reta ate' a face ler
+        # >= parada do docking + recuo_pick_shelf_m; ja' longe = nao anda.
+        # 2026-11-29 (operador, depois: "a re e' so quando for dar o pick e tem que
+        # ser pouca coisa, uns 3 cm"): 0.08 -> 0.03.
+        self.declare_parameter("recuo_pick_shelf_m", 0.03)
+        # 2026-11-29 (operador: "foi muito longe na re [...] diminua p metade"):
+        # pedido 9,3 cm andou 16,3 (o corte pelo LiDAR + o ESC segurando a
+        # referencia). Corte pela ODOMETRIA descontando o que a base anda
+        # depois do zero (medido: 9,6-10,6 cm nos 4 recuos dos logs). Pulso de
+        # 0,1 s nao tirou a base do lugar (SH4, odometria 0,0): o corte so' vale
+        # depois de a odometria ver a base andar recuo_pick_shelf_min_mov_m.
+        self.declare_parameter("recuo_pick_shelf_coast_m", 0.10)
+        self.declare_parameter("recuo_pick_shelf_min_mov_m", 0.01)
+        self._recuo_pick_srv = self.create_service(
+            Trigger, "recuar_para_pick_shelf", self._srv_recuar_pick_shelf,
+            callback_group=self._cb_group)
         self.get_logger().info(
             f"dock_align_node pronto. Publica em '{self._ref_topic}', "
             f"frames {self._global_frame}->{self._base_frame}; "
@@ -3617,6 +3641,91 @@ class DockAlignNode(Node):
             goal_handle.succeed()
             return result
         return fail("curso_incompleto", travelled)
+
+    class _SemGoal:
+        """Goal falso para as primitivas de movimento chamadas por servico
+        (sem cancel; feedback descartado)."""
+        is_cancel_requested = False
+        request = None
+
+        def publish_feedback(self, _fb):
+            pass
+
+    def _srv_recuar_pick_shelf(self, _req, res):
+        """Ver recuo_pick_shelf_m. Idempotente: o 2o pick da visita nao recua de novo."""
+        def log(msg):
+            self.get_logger().info(f"[recuo pick shelf] {msg}")
+            res.message = msg
+        stop = self._resolve_stop_dist()
+        alvo = (stop if stop is not None else 0.38) + float(
+            self.get_parameter("recuo_pick_shelf_m").value)
+        front = self._front_wall_distance()[0]
+        if front is None:
+            res.success = False
+            log(f"sem medida da face (alvo {alvo:.3f}) - nao ando")
+            return res
+        if front >= alvo - 0.01:
+            res.success = True
+            log(f"ja' longe: front {front:.3f} >= {alvo:.3f}")
+            return res
+        need = min(alvo - front, float(self.get_parameter("nudge_backoff_max").value))
+        coast = float(self.get_parameter("recuo_pick_shelf_coast_m").value)
+        min_mov = float(self.get_parameter("recuo_pick_shelf_min_mov_m").value)
+        odom_age = float(self.get_parameter("nudge_odom_max_age").value)
+        # Odometria no corte; o resto o ESC anda sozinho. Pedido menor que o coast =
+        # corta assim que a base comecar a andar (o menor recuo que o ESC entrega).
+        corte = max(min_mov, need - coast)
+        origin = self._odom_pose(odom_age)
+        if origin is None:
+            res.success = False
+            log("sem odometria fresca - nao ando")
+            return res
+        if not self._motion_lock.acquire(blocking=False):
+            res.success = False
+            log("ocupado (docking ou nudge em curso)")
+            return res
+        sem_goal = self._SemGoal()
+        andou = 0.0
+        try:
+            rate = self._shared_rate(1.0 / float(self.get_parameter("control_frequency").value))
+            t0 = self.get_clock().now().nanoseconds * 1e-9
+            deadline = t0 + 15.0
+            v_start, _w = self._start_speeds()
+            x0, y0, yaw0 = origin
+            while rclpy.ok():
+                self._check_guards(sem_goal, deadline, deadline)
+                p = self._odom_pose(odom_age)
+                if p is None:
+                    break
+                # + = para tras, ao longo do eixo x da base no inicio
+                andou = -((p[0] - x0) * math.cos(yaw0) + (p[1] - y0) * math.sin(yaw0))
+                dt = self.get_clock().now().nanoseconds * 1e-9 - t0
+                if andou >= corte:
+                    break
+                if dt > 3.0:
+                    self.get_logger().warn(
+                        f"[recuo pick shelf] a base nao andou {corte * 100:.1f} cm em 3 s "
+                        f"(odometria {andou * 100:.1f} cm) - paro")
+                    break
+                self._publish_cmd(-v_start, 0.0, 0.0)
+                rate.sleep()
+            self._publish_cmd(0.0, 0.0, 0.0)
+            self._settle(sem_goal, rate, deadline, deadline, "recuo_pick_shelf")
+        except self._AttemptAbort as ab:
+            self._publish_cmd(0.0, 0.0, 0.0)
+            res.success = False
+            log(f"recuo abortado: {ab.outcome} ({ab.info})")
+            return res
+        finally:
+            self._motion_lock.release()
+        p = self._odom_pose(1.0)
+        total = None if p is None else -((p[0] - x0) * math.cos(yaw0) + (p[1] - y0) * math.sin(yaw0))
+        depois = self._front_wall_distance()[0]
+        res.success = True
+        log(f"recuei: front {front:.3f} -> {'?' if depois is None else '%.3f' % depois} "
+            f"(alvo {alvo:.3f}); odometria {andou * 100:.1f} cm no corte, "
+            f"{'?' if total is None else '%.1f' % (total * 100)} cm no fim")
+        return res
 
     def _nudge_backoff(self, goal_handle, rate, deadline, target_front):
         """Re em linha reta (eixo x puro, como o undock) ate o muro ler

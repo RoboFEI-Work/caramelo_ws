@@ -229,9 +229,14 @@ public:
         // ("nao tem problema o robo mexer na tag uma vez que ela foi posta").
         // Ver ppAjustarCubo. Lidos na hora do uso (ros2 param set vale ao vivo).
         this->declare_parameter<bool>("pp_ajuste_habilitado", true);
-        // Centro do furo a partir do centro da tag do slot, na direcao do robo.
-        // Arena 2026-11-26 (fotos): ~55 mm. Lab (mesa de 16/11): ~46 mm.
-        this->declare_parameter<double>("pp_ajuste_tag_ate_o_furo_m", 0.055);
+        // Centro do furo a partir do centro da tag do slot, na direcao do robo,
+        // NA MEDIDA DA CAMERA (nao a da regua). Arena 2026-11-26 (fotos): ~55 mm.
+        // 2026-11-28 (operador: "o ajuste esta sempre pro mesmo lado"): com 55 a
+        // 1a olhada deu erro NEGATIVO nas 3 corridas do dia (-18.6, -13.6, -3.5 mm),
+        // logo depois do place deixar o cubo no furo medido; a camera leu o cubo a
+        // 74, 70 e 58 mm da tag (media 67 = 55 x ~1,22, a escala ja' conhecida das
+        // distancias das tags). Com 55 ele sempre empurrava para a tag.
+        this->declare_parameter<double>("pp_ajuste_tag_ate_o_furo_m", 0.067);
         // Erro (em cada eixo) ate' onde o cubo vale como "no furo" e NAO empurra.
         // 2026-11-26 (operador: "ele so' faz o ajuste caso a tag esteja 6 mm de
         // diferenca, mude para que quase sempre ele faca o ajuste"; "ele poe a tag
@@ -5169,9 +5174,18 @@ private:
             const Eigen::Vector3d c = viu_cubo ? framePosition(tf_cubo) : t;
             Eigen::Vector3d d = c - furo;
             d.z() = 0.0;
-            const double e_tag = d.dot(fora);   // + = mais perto da tag do slot
+            double e_tag = d.dot(fora);   // + = mais perto da tag do slot
             const double e_lado = d.dot(lado);
             const bool forcar = !viu_slot;      // cubo cobrindo a tag do slot: ajusta sempre
+            // 2026-11-28 (operador, de novo: "se a tag esta acima da tag de referencia,
+            // e' pra puxar pra a borda da mesa, oposto do que esta"): tag do slot
+            // tapada = cubo em cima dela, logo PUXA para a borda (erro +), qualquer que
+            // seja a conta com a posicao velha da tag (lida antes de soltar, com o
+            // cubo na garra e outra pose: deu -13.6 e -3.5 mm e empurrou para a tag).
+            const double e_tag_medido = e_tag;
+            if (forcar) {
+                e_tag = std::max(std::abs(e_tag), tol);
+            }
             if (!viu_slot) {
                 RCLCPP_WARN(
                     get_logger(),
@@ -5183,7 +5197,13 @@ private:
                 "[PP-AJUSTE] %s em [%.3f %.3f], furo estimado [%.3f %.3f] (%.0f mm antes de %s): "
                 "erro %+.1f mm na direcao da tag (+ = mais perto dela), %+.1f mm de lado; tolerancia %.1f mm.",
                 cube_frame.c_str(), c.x(), c.y(), furo.x(), furo.y(), tag_ate_furo * 1000.0,
-                ctx.slot_frame.c_str(), e_tag * 1000.0, e_lado * 1000.0, tol * 1000.0);
+                ctx.slot_frame.c_str(), e_tag_medido * 1000.0, e_lado * 1000.0, tol * 1000.0);
+            if (forcar) {
+                RCLCPP_WARN(
+                    get_logger(),
+                    "[PP-AJUSTE] %s tapada: o cubo esta' em cima dela - puxo para a borda da mesa.",
+                    ctx.slot_frame.c_str());
+            }
             if (!forcar && std::abs(e_tag) <= tol && std::abs(e_lado) <= tol) {
                 RCLCPP_INFO(
                     get_logger(), "[PP-AJUSTE] cubo no furo%s.", empurroes > 0 ? " depois do ajuste" : "");
@@ -5206,7 +5226,9 @@ private:
             //   tag<->furo: punho girado 90 graus, garra toda aberta (sem vizinhos nesse eixo);
             //   de lado (ao longo da fileira): punho do place, garra so' ate'
             //   pp_ajuste_dedo_aberto_lado (toda aberta bate nos blocos vizinhos).
-            const bool pode_tag = !fez_tag && (forcar || std::abs(e_tag) > tol);
+            // Tag tapada pode puxar o eixo da tag de novo (ex.: o 1o empurrao levou o
+            // cubo para cima da tag); o total segue limitado por pp_ajuste_max.
+            const bool pode_tag = forcar || (!fez_tag && std::abs(e_tag) > tol);
             const bool pode_lado = !fez_lado && std::abs(e_lado) > tol;
             if (!pode_tag && !pode_lado) {
                 RCLCPP_WARN(
@@ -7793,6 +7815,20 @@ private:
                     "braco pode estar estendido sobre a prateleira.",
                     kShelfWaypointPose);
                 speak("!Entreguei, mas nao consegui recolher o braco");
+                return true;
+            }
+            // 2026-11-28 (operador: "quando ele volta do pirocao ele esta indo muito
+            // rapido e ta arriscado quebrar algo"): o proximo no' (pick, home do BT,
+            // outro place) saia do pirocao esticado a 1.0. Recolhe aqui ate' home na
+            // velocidade da prateleira; falha nao reprova a entrega ja' feita.
+            publishStage(goal_handle, "returning_home_shelf_slow");
+            arm->setStartStateToCurrentState();
+            arm->setEndEffectorLink("tcp");
+            arm->setNamedTarget("home");
+            if (!planAndExecuteShelfSlow(arm, "place shelf home depois do " + std::string(kShelfWaypointPose))) {
+                RCLCPP_WARN(
+                    get_logger(), "Entrega concluida; o recolhimento lento %s -> home falhou "
+                    "(o proximo movimento parte do %s).", kShelfWaypointPose, kShelfWaypointPose);
             }
             return true;
         }

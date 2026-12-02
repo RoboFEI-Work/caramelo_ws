@@ -119,15 +119,16 @@ Código: `ppAjustarCubo` em `mtc_place_action_node.cpp`, chamado depois da subid
 2. Furo = tag do slot + `pp_ajuste_tag_ate_o_furo_m` na direção do robô. Erro = cubo − furo nessa
    direção (+ = mais perto da tag do slot). O erro de lado (ao longo da fileira) também é medido.
 3. Erro ≤ `pp_ajuste_tolerancia_m` nos dois eixos: nada a fazer. **Tag do slot não vista** = o cubo está
-   em cima dela: usa a posição da tag lida antes de soltar e empurra sempre, na direção da tag
-   (sem a tag do cubo também, supõe o cubo centrado na tag do slot).
+   em cima dela: **puxa o cubo para a borda da mesa** (para o robô) no eixo da tag, mesmo que esse eixo
+   já tenha sido empurrado (2026-11-28, operador: "se a tag está acima da tag de referência, é pra
+   puxar pra borda da mesa"). A posição velha da tag (lida antes de soltar) só vale para o eixo de lado.
 4. Fora da tolerância: gira o punho 90° em relação ao place (dedos ao longo de tag↔furo), abre a
    garra toda, desce com o TCP sobre o furo na altura da soltura.
 5. Fecha primeiro o dedo do lado para onde o cubo escapou (`pp_ajuste_dedo_empurra`) e depois o
    outro, que fecha menos (`pp_ajuste_dedo_apoio`). Em seguida abre em `gripper_open` e sobe.
    O lado de cada dedo vem do TF de `finger_left`/`finger_right` depois do giro do punho.
 6. Verificação final: olha de novo e, se o OUTRO eixo estiver fora, empurra nele. Cada eixo no máximo
-   uma vez; depois do último empurrão não volta a olhar.
+   uma vez (exceto o puxão do passo 3); depois do último empurrão não volta a olhar.
 
 Cada volta empurra no eixo de maior erro. No eixo **de lado** (ao longo da fileira) o punho fica
 como no place e a garra abre só até `pp_ajuste_dedo_aberto_lado` (= `gripper_open`): toda aberta
@@ -139,7 +140,7 @@ Parâmetros (todos valem ao vivo com `ros2 param set /place_action_server ...`):
 | Parâmetro | Padrão | Para quê |
 |---|---|---|
 | `pp_ajuste_habilitado` | true | false desliga o ajuste |
-| `pp_ajuste_tag_ate_o_furo_m` | 0.055 | centro da tag → centro do furo (arena; no laboratório ~0.046) |
+| `pp_ajuste_tag_ate_o_furo_m` | 0.067 | centro da tag → centro do furo NA MEDIDA DA CÂMERA (régua: 55 mm na arena; a câmera lê ~1,22×). Com 0.055 o erro saía sempre negativo e ele sempre empurrava para a tag (28/11) |
 | `pp_ajuste_tolerancia_m` | 0.002 | erro aceito sem empurrar (2 mm) |
 | `pp_ajuste_max` | 2 | empurrões por place: o 1º no eixo de maior erro; verificação final; o 2º só no OUTRO eixo, se estiver fora. Cada eixo no máximo 1 vez |
 | `pp_ajuste_dedo_aberto` | -0.994838 | garra toda aberta para descer em volta do cubo (eixo tag↔furo) |

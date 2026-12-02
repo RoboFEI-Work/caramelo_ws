@@ -25,6 +25,7 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -347,6 +348,16 @@ public:
         // conta de mais de uma altura de prateleira no futuro.
         shelf_table_poses_ = this->declare_parameter<std::vector<std::string>>(
             "shelf_table_poses", std::vector<std::string>{"MesaSh"});
+        // 2026-11-28 (operador): estacoes (ws do goal) com a fase 1 mais baixa.
+        shelf_fase1_baixa_ws_ = this->declare_parameter<std::vector<std::string>>(
+            "shelf_fase1_baixa_ws", std::vector<std::string>{"SH_1"});
+        // 2026-11-29 (operador: "na shelf ele precisa ficar 8cm mais distante pro
+        // pick [...] precisa dar um pouco de re"): antes do pick da shelf a base
+        // recua ate' a distancia do docking + recuo_pick_shelf_m (dock_align_node).
+        // O place da shelf continua na distancia do docking. false = nao chama.
+        this->declare_parameter<bool>("shelf_recuar_antes_do_pick", true);
+        recuo_pick_shelf_client_ =
+            this->create_client<std_srvs::srv::Trigger>("/recuar_para_pick_shelf");
         // Frame da base do braco — a IK propria trabalha nele, e entre ele e o
         // base_footprint ha translacao E um yaw de -1.57. Desde 2026-08-17 a
         // MESA COMUM tambem usa este frame (tentativas 1-2 do ladder custom);
@@ -419,6 +430,12 @@ public:
         // e' o validado ao vivo em 29/08 (alinhamento pelas poses
         // tag_esquerda/direita/cima + varredura). Religaveis por parametro.
         point_j1_at_stale_tag_ = this->declare_parameter<bool>("pick_point_j1_at_stale_tag", false);
+        // 2026-11-29 (operador: "caso ele nao veja a tag em ws normal ele procurar
+        // igual ele faz quando pega a sequencia das tags na amt"): mesa comum sem a
+        // tag em pegar_obj olha por estas poses (as mesmas do amt1_look_poses do
+        // executor). Vazio = varredura antiga da j1. Lido na hora do uso.
+        this->declare_parameter<std::vector<std::string>>(
+            "pick_busca_poses", std::vector<std::string>{"tag_esquerda", "tag_direita", "pegar_obj"});
         stale_tag_point_max_age_s_ = this->declare_parameter<double>("pick_stale_tag_point_max_age_s", 110.0);
         align_j1_only_ = this->declare_parameter<bool>("pick_align_j1_only", false);
         // 2026-08-31 (pedido do operador): antes de pegar, resolver a IK com
@@ -708,6 +725,8 @@ private:
     // shelf em vez da aproximacao cartesiana de mesa comum.
     static constexpr const char * kShelfStartPose = "pegar_obj_sh";
     std::vector<std::string> shelf_table_poses_;
+    std::vector<std::string> shelf_fase1_baixa_ws_;   ///< estacoes com a fase 1 baixa
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr recuo_pick_shelf_client_;
     std::string shelf_ik_reference_frame_;
     int force_table_ik_strategy_{0};
     std::vector<double> table_down_tilt_ladder_deg_;
@@ -1791,6 +1810,63 @@ private:
         return false;
     }
 
+    /// Busca da tag na mesa comum pelas poses da AMT (pick_busca_poses): olha em
+    /// cada uma; achou = fica ali (o alinhamento da camera parte da pose atual);
+    /// nao achou = volta a pegar_obj. Lista vazia = varredura da j1.
+    bool lookPosesForTag(
+        const std::shared_ptr<MoveGroupInterface> & arm,
+        const std::string & tag_frame,
+        geometry_msgs::msg::TransformStamped & out_tf,
+        const std::string & cycle_name,
+        const std::shared_ptr<GoalHandlePickTag> & goal_handle)
+    {
+        const auto poses = this->get_parameter("pick_busca_poses").as_string_array();
+        if (poses.empty()) {
+            return sweepForTag(arm, tag_frame, out_tf, cycle_name, goal_handle);
+        }
+        std::string onde = "pegar_obj";   // a deteccao ja' falhou na pose de partida
+        int step = 0;
+        for (const auto & pose : poses) {
+            if (cancellationRequested()) {
+                return false;
+            }
+            ++step;
+            if (pose == onde) {
+                continue;
+            }
+            publishStage(
+                goal_handle, "buscando_tag_" + std::to_string(step) + "_de_" +
+                std::to_string(poses.size()) + "_" + pose);
+            arm->setStartStateToCurrentState();
+            arm->setEndEffectorLink("tcp");
+            if (!arm->setNamedTarget(pose) || !planAndExecute(arm, cycle_name + " busca " + pose)) {
+                RCLCPP_WARN(this->get_logger(), "[%s] busca: nao fui para %s — proxima pose.",
+                    cycle_name.c_str(), pose.c_str());
+                continue;
+            }
+            onde = pose;
+            if (waitForTagTransform(
+                    "base_footprint", tag_frame, out_tf, std::chrono::milliseconds(900),
+                    std::chrono::milliseconds(100), cycle_name + " busca_detect"))
+            {
+                RCLCPP_INFO(this->get_logger(), "[%s] tag %s encontrada na busca, em %s.",
+                    cycle_name.c_str(), tag_frame.c_str(), pose.c_str());
+                return true;
+            }
+        }
+        RCLCPP_WARN(this->get_logger(), "[%s] busca: %s nao apareceu em nenhuma das %zu poses.",
+            cycle_name.c_str(), tag_frame.c_str(), poses.size());
+        if (onde != "pegar_obj") {
+            publishStage(goal_handle, "busca_voltando");
+            arm->setStartStateToCurrentState();
+            arm->setNamedTarget("pegar_obj");
+            if (!planAndExecute(arm, cycle_name + " busca volta pegar_obj")) {
+                RCLCPP_WARN(this->get_logger(), "[%s] busca: nao voltei a pegar_obj.", cycle_name.c_str());
+            }
+        }
+        return false;
+    }
+
     // Varredura de busca da tag (2026-08-07): o robo pode docar com alguns
     // cm/graus de erro e a tag cair fora do FOV da camera (visto na missao
     // 3-objetos: WS1 "um pouco torta" = picks pulados sem nem ver as tags).
@@ -1926,8 +2002,8 @@ private:
     // este caminho NAO usa a IK do MoveIt (setPoseTarget), e sim a IK propria
     // (custom_ik.hpp) em duas fases de espaco de juntas, definidas pelo
     // operador:
-    //   fase 1 — j1 da IK de 45 graus, j2 = 0, j3 = kShelfPhase1Joint3,
-    //            j4 = kShelfPhase1Joint4, j5 = +1.5708
+    //   fase 1 — j1 da IK de 45 graus, j2/j3/j4 de shelfPhase1() (fixos;
+    //            baixa na SH_1), j5 = +1.5708
     //   fase 2 — j1..j4 da IK da PEGADA (shelf_grasp_tilt_deg; 0 = "bottom",
     //            ferramenta para baixo, desde 2026-08-24; 45 = a mesma da
     //            fase 1, como era antes), j5 continua +1.5708
@@ -1936,11 +2012,84 @@ private:
     // (antes j3 = 2.3038 travado em shelf_j3_max e j4 da IK). Pedido era j3
     // 142, mas o servo 3 recusa passar de ~2,17 rad (limite na EEPROM): a fase
     // 1 abortava com a j3 parada em 2,175. 124 = o maximo que ele entrega.
+    // 2026-11-28 (operador: pick na SH_1 batia na parte de cima): so' nas
+    // estacoes de shelf_fase1_baixa_ws (default SH_1) a fase 1 usa j2 15 e
+    // j4 -25 graus — punho 16,8 -> 12,2 cm e ponta 9,5 -> 4,8 cm no frame do
+    // braco, garra no mesmo angulo (j2+j3+j4 = 114). As outras shelves ficam
+    // com j2 0 / j4 -10. A j3 nao sobe (servo).
+    static constexpr double kShelfPhase1Joint2 = 0.0;
     static constexpr double kShelfPhase1Joint3 = 124.0 * M_PI / 180.0;
     static constexpr double kShelfPhase1Joint4 = -10.0 * M_PI / 180.0;
+    static constexpr double kShelfLowPhase1Joint2 = 15.0 * M_PI / 180.0;
+    static constexpr double kShelfLowPhase1Joint4 = -25.0 * M_PI / 180.0;
     static constexpr double kShelfWristJoint5 = 1.5708;
     // (kTableForwardWristJoint5 removido em 2026-08-28 junto com a pega
     // frontal da mesa; a shelf continua +1.5708.)
+
+    /// Re da base antes do pick da shelf (servico do dock_align_node). Falha so'
+    /// avisa: o pick segue de onde a base esta', como antes.
+    void recuarAntesDoPickShelf(const std::shared_ptr<MoveGroupInterface> & arm)
+    {
+        if (!this->get_parameter("shelf_recuar_antes_do_pick").as_bool()) {
+            return;
+        }
+        // So' com a ponta da garra recolhida: esticada para dentro da estante
+        // (MesaSh, fases do pick: >= 0,35 m a frente) a re arrastaria o braco.
+        // 2026-11-29: antes exigia home exato e pulava com o braco em pegar_obj_sh
+        // (0,19 m a frente, fora da estante). home/pegar_obj*/containers/pirocao
+        // ficam a <= 0,19 m.
+        constexpr double kPontaMaxFrenteM = 0.25;
+        const std::vector<double> cur = currentArmJoints(arm);
+        if (cur.size() < 5) {
+            RCLCPP_WARN(this->get_logger(), "[shelf] sem estado do braco - nao recuo a base; pego daqui.");
+            return;
+        }
+        Eigen::Vector3d ponta;
+        Eigen::Matrix3d rot;
+        manip_task_execution::forwardKinematics(
+            {cur[0], cur[1], cur[2], cur[3], cur[4]}, manip_task_execution::ArmModel{}, ponta, rot);
+        if (ponta.y() > kPontaMaxFrenteM) {   // +y do frame do braco = frente do robo
+            RCLCPP_WARN(this->get_logger(),
+                "[shelf] ponta da garra %.2f m a frente (> %.2f) - nao recuo a base; pego daqui.",
+                ponta.y(), kPontaMaxFrenteM);
+            return;
+        }
+        if (!recuo_pick_shelf_client_->wait_for_service(std::chrono::seconds(1))) {
+            RCLCPP_WARN(this->get_logger(), "[shelf] servico /recuar_para_pick_shelf fora do ar - pego daqui.");
+            return;
+        }
+        auto fut = recuo_pick_shelf_client_->async_send_request(
+            std::make_shared<std_srvs::srv::Trigger::Request>());
+        const auto inicio = std::chrono::steady_clock::now();
+        while (fut.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+            if (cancellationRequested() || !rclcpp::ok() ||
+                std::chrono::steady_clock::now() - inicio > std::chrono::seconds(20))
+            {
+                RCLCPP_WARN(this->get_logger(), "[shelf] sem resposta do recuo antes do pick - pego daqui.");
+                return;
+            }
+        }
+        const auto res = fut.get();
+        if (res->success) {
+            RCLCPP_INFO(this->get_logger(), "[shelf] recuo antes do pick: %s", res->message.c_str());
+        } else {
+            RCLCPP_WARN(this->get_logger(), "[shelf] recuo antes do pick falhou (%s) - pego daqui.",
+                res->message.c_str());
+        }
+    }
+
+    /// Postura da fase 1 (entrada e saida da prateleira) para a estacao do goal.
+    std::array<double, 5> shelfPhase1(
+        double j1, const std::shared_ptr<GoalHandlePickTag> & goal_handle) const
+    {
+        const std::string ws = goal_handle ? goal_handle->get_goal()->ws : std::string();
+        const bool baixa = std::find(
+            shelf_fase1_baixa_ws_.begin(), shelf_fase1_baixa_ws_.end(), ws) !=
+            shelf_fase1_baixa_ws_.end();
+        return {
+            j1, baixa ? kShelfLowPhase1Joint2 : kShelfPhase1Joint2, kShelfPhase1Joint3,
+            baixa ? kShelfLowPhase1Joint4 : kShelfPhase1Joint4, kShelfWristJoint5};
+    }
 
     enum class CustomIkOutcome { kOk, kNoTransform, kNoSolution };
 
@@ -2360,8 +2509,11 @@ private:
         }
 
         publishStage(goal_handle, "shelf_phase1");
-        const std::array<double, 5> phase1{
-            q_ik_out[0], 0.0, kShelfPhase1Joint3, kShelfPhase1Joint4, kShelfWristJoint5};
+        const std::array<double, 5> phase1 = shelfPhase1(q_ik_out[0], goal_handle);
+        RCLCPP_INFO(
+            this->get_logger(), "[%s] shelf fase 1 (ws '%s'): j2 %.0f, j3 %.0f, j4 %.0f graus.",
+            cycle_name.c_str(), goal_handle->get_goal()->ws.c_str(), phase1[1] * 180.0 / M_PI,
+            phase1[2] * 180.0 / M_PI, phase1[3] * 180.0 / M_PI);
         if (!moveToJointTarget(arm, phase1, cycle_name + " shelf fase1")) {
             return false;
         }
@@ -2449,8 +2601,7 @@ private:
             }
         }
 
-        const std::array<double, 5> phase1{
-            q_ik[0], 0.0, kShelfPhase1Joint3, kShelfPhase1Joint4, kShelfWristJoint5};
+        const std::array<double, 5> phase1 = shelfPhase1(q_ik[0], goal_handle);
         if (!moveToJointTarget(arm, phase1, cycle_name + " shelf retorno fase1")) {
             return false;
         }
@@ -3314,7 +3465,8 @@ private:
                 std::chrono::milliseconds(100),
                 cycle_name + " detect_tag")
             && !pointJ1AtLastSeenTag(arm, tag_frame, tag_tf, cycle_name, goal_handle, is_shelf)
-            && !sweepForTag(arm, tag_frame, tag_tf, cycle_name, goal_handle))
+            && !(is_shelf ? sweepForTag(arm, tag_frame, tag_tf, cycle_name, goal_handle) :
+                 lookPosesForTag(arm, tag_frame, tag_tf, cycle_name, goal_handle)))
         {
             retryable_failure = true;
             speak("!Nao encontrei a tag " + spokenTagName(tag_frame));
@@ -3699,6 +3851,10 @@ private:
         // 2026-11-26 (operador): a garra abre NO CAMINHO para a pose de partida
         // (arm_with_gripper: pose + gripper_open). Sem o grupo, ou se falhar,
         // o caminho antigo: abre a garra e depois move.
+        if (is_shelf) {
+            publishStage(goal_handle, "shelf_recuando_base");
+            recuarAntesDoPickShelf(arm);
+        }
         publishStage(goal_handle, "going_pegar_obj");
         const bool junto = moveArmWithGripper(start_pose, start_pose + " initial");
         if (!junto) {

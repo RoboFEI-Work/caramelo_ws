@@ -624,3 +624,81 @@ finish_state:
     places = _places(actions)
     assert sorted(p["tag_frame"] for p in places) == ["tag_3", "tag_7"], places
     assert not any("container_color" in p for p in places), places
+
+
+def test_area_ativa_sem_mudanca_visitada_no_fim(planner, tmp_path):
+    """2026-11-28 (operador): area ativa com inicio = fim (WS_3 com o 9 parado,
+    WS_6 vazia) nao ganha pick/place, so' o goto, depois da ultima entrega."""
+    text = """task_id: BTT1
+name: Basic Transportation Test I
+active_service_areas: [WS_3, WS_5, WS_1, WS_6]
+objects: [{id: 3}, {id: 9}]
+start_state:
+  WS_5: {obj_ids: [3], table: [3]}
+  WS_1: {obj_ids: [], table: []}
+  WS_3: {obj_ids: [9], table: [9]}
+  WS_6: {obj_ids: [], table: []}
+finish_state:
+  WS_5: {obj_ids: [], table: []}
+  WS_1: {obj_ids: [3], table: [3]}
+  WS_3: {obj_ids: [9], table: [9]}
+  WS_6: {obj_ids: [], table: []}
+"""
+    rc, log, actions = _plan_text(planner, text, tmp_path)
+    assert rc == 0, log
+    _check_invariants(actions)
+    kinds = [a["kind"] for a in actions]
+    last_place = max(i for i, k in enumerate(kinds) if k == "place")
+    tail = [(a["kind"], a.get("ws")) for a in actions[last_place + 1:]]
+    assert tail == [("home", None), ("goto", "WS_3"), ("home", None), ("goto", "WS_6")], actions
+    assert not any(a.get("ws") in ("WS_3", "WS_6") for a in actions if a["kind"] != "goto")
+
+
+def _pick_ws_order(actions):
+    return [a["ws"] for a in actions if a["kind"] == "pick"]
+
+
+def test_sh1_e_o_ultimo_pick(planner, tmp_path):
+    """2026-11-28 (operador): com a SH_1 no plano, os picks dela vem depois de
+    todos os outros (o pick ali pode bater). Place na SH_1 continua livre."""
+    text = """task_id: ATT1
+name: Advanced Transportation Test I
+active_service_areas: [SH_1, WS_1, WS_2]
+objects: [{id: 2}, {id: 3}, {id: 6}, {id: 11}]
+start_state:
+  SH_1: {obj_ids: [2, 3], levels: {BOTTOM: [2, 3], TOP: []}}
+  WS_1: {obj_ids: [6], table: [6]}
+  WS_2: {obj_ids: [11], table: [11]}
+finish_state:
+  SH_1: {obj_ids: [6], levels: {BOTTOM: [], TOP: [6]}}
+  WS_1: {obj_ids: [2, 11], table: [2, 11]}
+  WS_2: {obj_ids: [3], table: [3]}
+"""
+    for _ in range(3):   # o guloso sorteia empates
+        rc, log, actions = _plan_text(planner, text, tmp_path)
+        assert rc == 0, log
+        _check_invariants(actions)
+        order = _pick_ws_order(actions)
+        first_sh1 = order.index("SH_1")
+        assert all(ws == "SH_1" for ws in order[first_sh1:]), order
+
+
+def test_sh1_ultimo_pick_nao_trava_pilha_com_base_na_sh1(planner, tmp_path):
+    """Topo na WS_1 cuja base sai da SH_1: o topo espera a base (nao trava)."""
+    text = STACK_HEADER.replace("[ST, WS_1, WS_5]", "[ST, WS_1, WS_5, SH_1]") + """objects: [{id: 2}, {id: 6}, {id: 9}]
+start_state:
+  ST: {obj_ids: [], stack: []}
+  SH_1: {obj_ids: [2], levels: {BOTTOM: [2], TOP: []}}
+  WS_1: {obj_ids: [6], table: [6]}
+  WS_5: {obj_ids: [9], table: [9]}
+finish_state:
+  ST: {obj_ids: [2, 6], stack: [2, 6]}
+  SH_1: {obj_ids: [], levels: {BOTTOM: [], TOP: []}}
+  WS_1: {obj_ids: [9], table: [9]}
+  WS_5: {obj_ids: [], table: []}
+"""
+    rc, log, actions = _plan_text(planner, text, tmp_path)
+    assert rc == 0, log
+    _check_invariants(actions)
+    order = [a["tag_frame"] for a in actions if a["kind"] == "pick"]
+    assert order.index("tag_9") < order.index("tag_2"), order

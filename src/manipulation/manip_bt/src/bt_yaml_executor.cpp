@@ -647,6 +647,15 @@ std::string buildTreeXmlFromActions(
       const std::string table_pose_key = actionBlackboardKey(i, "table_pose");
       setStringOnBlackboard(blackboard, i, "table_pose", table_pose);
 
+      // 2026-11-28: a estacao vai ao pick como no place ('ws' da acao, senao
+      // o ultimo goto): a fase 1 da prateleira muda na SH_1.
+      std::string pick_ws = action["ws"] ? action["ws"].as<std::string>("") : "";
+      if (pick_ws.empty()) {
+        pick_ws = current_station_ws;
+      }
+      const std::string pick_ws_key = actionBlackboardKey(i, "ws");
+      setStringOnBlackboard(blackboard, i, "ws", pick_ws);
+
       // shelf_level (formato 2026, BOTTOM|TOP): so informativo por enquanto —
       // o pick na prateleira ainda nao escolhe o nivel.
       const std::string shelf_level = readShelfLevel(action, i);
@@ -654,7 +663,8 @@ std::string buildTreeXmlFromActions(
       open_reach_queue_if_needed();
       xml << "      <PickTag" << reach_leaf_name("pick", i)
           << " tag_frame=\"" << escapeXmlAttr(blackboardPort(tag_frame_key))
-          << "\" table_pose=\"" << escapeXmlAttr(blackboardPort(table_pose_key)) << "\""
+          << "\" table_pose=\"" << escapeXmlAttr(blackboardPort(table_pose_key))
+          << "\" ws=\"" << escapeXmlAttr(blackboardPort(pick_ws_key)) << "\""
           << reach_leaf_attrs(i) << completed_attr(i) << "/>\n";
       station_has_actions = station_has_actions || station_open;
       ctx.plan_rows.push_back(

@@ -1881,7 +1881,46 @@ int main(int argc, char ** argv)
         container_assignments,
         stack_assignments,
         f26);
-    const auto output = buildOutput(transfers, ws_to_table_pose, ws_map_yaml_path);
+    auto output = buildOutput(transfers, ws_to_table_pose, ws_map_yaml_path);
+
+    // 2026-11-28 (operador: "pode ter uma mesa ativa mas que o inicio e fim
+    // dela e' o mesmo, deixe pra ela ir pra la no final de tudo"): area ativa
+    // sem pick nem place ganha so' o goto, depois da ultima entrega, na ordem
+    // de active_service_areas. Fica fora do plan_estimate.
+    {
+      std::set<std::string> touched;
+      for (const auto & t : transfers) {
+        touched.insert(t.from_ws);
+        touched.insert(t.to_ws);
+      }
+      YAML::Node actions = output["actions"];
+      std::string current_ws;
+      for (const auto & a : actions) {
+        if (a["kind"].as<std::string>("") == "goto") {
+          current_ws = a["ws"].as<std::string>("");
+        }
+      }
+      std::string visit_only;
+      for (const auto & area : competition_root["active_service_areas"]) {
+        const std::string ws =
+          trim(area.IsMap() ? area["id"].as<std::string>("") : area.as<std::string>(""));
+        if (ws.empty() || touched.count(ws) > 0) {
+          continue;
+        }
+        try {
+          manip_bt::task_plan::appendGoto(actions, current_ws, ws, ws_to_table_pose);
+          visit_only += (visit_only.empty() ? "" : ", ") + ws;
+        } catch (const std::exception & e) {
+          std::cerr << "[task_planner] AVISO: area ativa " << ws << " sem mudanca nao entra "
+                    << "na visita final (sem mesa no ws_table_mapping: " << e.what() << ")."
+                    << std::endl;
+        }
+      }
+      if (!visit_only.empty()) {
+        std::cout << "[task_planner] area(s) ativa(s) sem mudanca, visitada(s) no fim: "
+                  << visit_only << "." << std::endl;
+      }
+    }
 
     // AMT1 disfarcada: 0 transferencias e todos os objetos
     // comecando e terminando na mesma PP_*. So avisa (o fluxo nao muda):

@@ -1,0 +1,71 @@
+# Task de teste montada pelo operador em 2026-11-28 (formato 2026, @Work Commander).
+# Picks: 1 na SH_2; 2 e 3 na SH_1; 4 e 5 na WS_4; 6 e 7 na WS_3; 11 e 12 na WS_2.
+# Places: 1 e 2 no container vermelho da WS_2; 3 no slot 107 da PP_1; 4 e 5 no
+# container azul da WS_4; 7 e 11 na SH_2; 6 e 12 na SH_1.
+# Nivel da prateleira (BOTTOM/TOP) e' so informativo no executor: usei BOTTOM na
+# origem e TOP no destino. A cor de 11 e 12 nao foi dita: BLUE (vao para shelf,
+# a cor nao muda o plano).
+task_id: FINAL
+name: Final Test
+duration_min: 30
+active_service_areas: [WS_3, WS_1, WS_4, SH_3, PP_1]
+objects:
+- {id: 1, color: RED}
+- {id: 2, color: RED}
+- {id: 3, color: RED}
+- {id: 4, color: BLUE}
+- {id: 5, color: BLUE}
+- {id: 6, color: BLUE}
+- {id: 7, color: RED}
+- {id: 11, color: BLUE}
+- {id: 12, color: BLUE}
+containers:
+- {color: RED, at: WS_3}
+- {color: BLUE, at: WS_4}
+precision_tables:
+  PP_1:
+    slot_tags: [101, 102, 103, 104, 105, 106, 107]
+start_state:
+  WS_3:
+    obj_ids: [11, 12]
+    table: [11, 12]
+    containers:
+      RED: []
+  WS_1:
+    obj_ids: [6, 7,1]
+    table: [6, 7,1]
+  WS_4:
+    obj_ids: [4, 5]
+    table: [4, 5]
+    containers:
+      BLUE: []
+  SH_3:
+    obj_ids: [2, 3]
+    levels:
+      BOTTOM: [2, 3]
+      TOP: []
+  PP_1:
+    obj_ids: []
+    slots: {101: null, 102: null, 103: null, 104: null, 105: null, 106: null, 107: null}
+finish_state:
+  WS_3:
+    obj_ids: [1, 2]
+    table: []
+    containers:
+      RED: [1, 2]
+  WS_1:
+    obj_ids: [11]
+    table: [11]
+  WS_4:
+    obj_ids: [4, 5]
+    table: []
+    containers:
+      BLUE: [4, 5]
+  SH_3:
+    obj_ids: [6, 12]
+    levels:
+      BOTTOM: []
+      TOP: [6, 12]
+  PP_1:
+    obj_ids: [3,7]
+    slots: {101: null, 102: null, 103: null, 104: null, 105: null, 106: null, 107: 3}

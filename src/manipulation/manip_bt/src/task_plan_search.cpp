@@ -69,6 +69,48 @@ bool topPickable(
          baseCarried(state, t.stack_on_obj);
 }
 
+/// 2026-11-28 (operador: "caso tenha a shelf 1 ela tem que ser o ultimo pick,
+/// pois pode bater"): pick na kLastPickWs so' depois de todos os picks das
+/// outras estacoes. Nao espera topo de pilha cuja base (direta ou na cadeia)
+/// sai da kLastPickWs: ele so' fica pegavel depois dela (senao trava).
+constexpr const char * kLastPickWs = "SH_1";
+
+bool waitsOnLastPickWs(const std::vector<TransferItem> & transfers, const TransferItem & u)
+{
+  int base = u.stack_on_obj;
+  for (int depth = 0; base >= 0 && depth <= kMaxOnboard; ++depth) {
+    const auto it = std::find_if(
+      transfers.begin(), transfers.end(),
+      [base](const TransferItem & x) {return x.obj_id == base;});
+    if (it == transfers.end()) {
+      return false;
+    }
+    if (it->from_ws == kLastPickWs) {
+      return true;
+    }
+    base = it->stack_on_obj;
+  }
+  return false;
+}
+
+bool lastPickStationAllowed(
+  const std::vector<TransferItem> & transfers,
+  const PlannerState & state,
+  const TransferItem & t)
+{
+  if (t.from_ws != kLastPickWs) {
+    return true;
+  }
+  for (const auto & u : transfers) {
+    if (u.needs_pick && state.picked.count(u.obj_id) == 0 && u.from_ws != kLastPickWs &&
+      !waitsOnLastPickWs(transfers, u))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Pilha inicial (2026): o place sobre a tag de referencia/base so pode
 /// acontecer depois que os ocupantes desse lugar forem pegos.
 bool placeAfterPickedSatisfied(const PlannerState & state, const TransferItem & t)
@@ -177,6 +219,9 @@ bool pickAllowedNow(
   // Ocupante da pilha inicial que trava um place a bordo sai mesmo que a
   // base dele ainda nao esteja disponivel (a base dele tambem vai sair).
   if (!topPickable(transfers, state, t) && !blocksCarriedPlace(transfers, state, t)) {
+    return false;
+  }
+  if (!lastPickStationAllowed(transfers, state, t)) {
     return false;
   }
   const int reserve = static_cast<int>(unpickedBlockers(transfers, state, t, t.obj_id).size());
