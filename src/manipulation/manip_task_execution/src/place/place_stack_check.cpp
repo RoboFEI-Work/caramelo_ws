@@ -1,3 +1,6 @@
+// Conferencia da pilha depois de soltar: yaw dos dedos, busca lateral da
+// tag, memoria dos niveis e medida de onde o cubo ficou (so' mede e grava;
+// nao corrige).
 #include "place_action_server.hpp"
 
 /// Yaw atual da LINHA DOS DEDOS (eixo X do TCP projetado no plano XY da

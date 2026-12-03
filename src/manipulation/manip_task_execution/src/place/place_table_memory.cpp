@@ -1,3 +1,6 @@
+// Mesa comum: quando a escolha de slot vale, quais tags estao na mesa agora
+// (obstaculos pelo TF), a memoria dos lugares ja usados na estacao, o erro
+// real da ponta pela FK e a gravacao de onde o bloco foi solto.
 #include "place_action_server.hpp"
 
 /// A escolha de slot so vale para mesa comum de uma WS_*: nunca para

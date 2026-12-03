@@ -1,3 +1,6 @@
+// Busca da tag quando ela nao esta na imagem: aponta a junta 1 para onde a
+// tag foi vista por ultimo (TF guardado), passa pelas poses de observacao e
+// faz uma varredura.
 #include "pick_action_server.hpp"
 
 /// 2026-08-29: a tag nao esta na imagem agora, mas o TF buffer guarda a

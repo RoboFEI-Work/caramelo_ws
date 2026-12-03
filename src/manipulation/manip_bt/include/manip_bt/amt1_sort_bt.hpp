@@ -17,8 +17,8 @@ namespace manip_bt
 
 // AMT1 — ORDENACAO das tags da mesa de precisao (nota de design, 2026-08-28).
 //
-// Folha cliente da action ABSOLUTA /amt1_sort (amt1_sort_action_node, pacote
-// manip_task_execution). Toda a rotina (observar a mesa, planejar os ciclos,
+// Folha cliente da action ABSOLUTA /amt1_sort (amt_sort_node.py, pacote
+// manip_bringup). Toda a rotina (observar a mesa, planejar os ciclos,
 // picks/places com stack_on nos slots, nudge da base) roda DENTRO do server:
 // esta folha so manda o goal, acompanha o feedback e traduz o resultado.
 //

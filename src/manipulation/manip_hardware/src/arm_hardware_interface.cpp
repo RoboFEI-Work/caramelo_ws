@@ -1,3 +1,6 @@
+// Plugin ros2_control do braco (SystemInterface): le o id de cada motor nos
+// parametros do URDF, liga os Dynamixel pelo XSeriesDriver e, a cada ciclo,
+// le posicao/velocidade/esforco e escreve as posicoes comandadas.
 #include "manip_hardware/arm_hardware_interface.hpp"
 
 #include <algorithm>

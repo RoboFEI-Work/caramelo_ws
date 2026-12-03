@@ -1,3 +1,7 @@
+// O ciclo do pick: achar a tag, aproximar (mesa ou prateleira), fechar a
+// garra, conferir a pega pelo esforco, subir e guardar o objeto no container
+// de bordo (com nova tentativa se a transferencia falhar). Tambem alinha a
+// camera em XY sobre a tag antes da leitura final.
 #include "pick_action_server.hpp"
 
 auto PickActionServer::transferGraspedObjectToContainer(

@@ -109,6 +109,21 @@ private:
     double slot_container_clearance_m_{0.13};
     bool slot_memory_enabled_{true};
     double slot_memory_ttl_sec_{600.0};  ///< ver declare_parameter (19/10)
+    std::vector<std::string> slot_excluded_poses_;
+    double slot_margin_cap_m_{0.20};
+    double slot_tie_epsilon_m_{0.01};
+    double slot_named_pose_error_m_{0.04};
+    double slot_overlap_refuse_margin_m_{-1.0};
+
+    /// Pose nomeada candidata (MesaX / MesaX.N) com a FK do TCP.
+    struct TableSlotCandidate
+    {
+        std::string name;
+        std::array<double, 5> q{};
+        Eigen::Vector3d p{0.0, 0.0, 0.0};
+        bool is_center{false};
+        double margin{0.0};
+    };
 
     /// Obstaculo na mesa (tag vista agora ou slot usado antes), no frame da
     /// base do braco.
@@ -405,8 +420,8 @@ private:
 
     // Mesa comum (place_table_memory.cpp): obstaculos vistos agora (TF das
     // tags conhecidas) + memoria dos lugares que o robo ja usou na estacao.
-    // A escolha de pose nomeada por camera (2026-08-21) saiu em 2026-12-02;
-    // quem escolhe o lugar e' a superficie livre (place_surface.cpp).
+    // Ordem na mesa comum: superficie livre (place_surface.cpp) -> escolha
+    // de slot MesaX / MesaX.N por camera (place_table_slots.cpp).
 
     void reloadSlotParameters();
 
@@ -456,6 +471,34 @@ private:
         const std::shared_ptr<MoveGroupInterface> & arm,
         const std::string & ws,
         const std::string & carried_tag);
+
+    // place_table_slots.cpp
+    std::vector<TableSlotCandidate> enumerateTableSlots(
+        const std::shared_ptr<MoveGroupInterface> & arm,
+        const std::string & base,
+        std::string * error) const;
+    double marginAt(
+        const Eigen::Vector3d & p,
+        const std::map<std::string, TableObstacle> & obstacles) const;
+    int bestCandidate(const std::vector<TableSlotCandidate> & c, int skip = -1) const;
+    static std::string sideOf(const Eigen::Vector3d & p);
+    bool goToNamedSlot(
+        const std::shared_ptr<MoveGroupInterface> & arm,
+        const TableSlotCandidate & slot,
+        const std::map<std::string, TableObstacle> & obstacles,
+        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle);
+    bool placeWithSlotSelection(
+        const std::shared_ptr<MoveGroupInterface> & arm,
+        const std::string & table_pose,
+        const std::string & ws,
+        const std::string & carried_tag,
+        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle);
+    bool tryPlaceAtSlot(
+        const std::shared_ptr<MoveGroupInterface> & arm,
+        const TableSlotCandidate & slot,
+        const std::map<std::string, TableObstacle> & obstacles,
+        const std::string & table_pose,
+        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle);
 
     // =====================================================================
     // SUPERFICIE LIVRE (2026-10-19): soltar num ponto (x, y) livre do tampo,

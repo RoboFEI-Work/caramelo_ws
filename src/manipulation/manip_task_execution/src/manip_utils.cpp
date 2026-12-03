@@ -1,3 +1,6 @@
+// Contas puras do pick/place (contrato em manip_utils.hpp): angulo em
+// [-pi, pi], escada de inclinacao em rad, eixo e yaw da mesa de precisao,
+// leitura de "chave=valor" e nome da estacao normalizado.
 #include "manip_task_execution/manip_utils.hpp"
 
 #include <algorithm>

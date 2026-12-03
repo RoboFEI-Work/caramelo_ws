@@ -1,3 +1,7 @@
+// Construtor do place: declara os parametros (slots da mesa, superficie
+// livre, pilha, PP, container, prateleira), cria a action /place_tag, os
+// topicos e as pecas comuns (core/). reload*Parameters releem a cada goal o
+// que pode mudar por `ros2 param set`.
 #include "place_action_server.hpp"
 
 PlaceActionServer::PlaceActionServer()
@@ -395,6 +399,17 @@ PlaceActionServer::PlaceActionServer()
     // deduplicada contra a camera e invalidada no pick/place
     // (removeTableSlotsForTag); o TTL so' protege contra registro orfao.
     this->declare_parameter<double>("slot_memory_ttl_sec", 600.0);
+    // Escolha de slot por camera (place_table_slots.cpp; de volta em 2026-12-02).
+    this->declare_parameter<std::vector<std::string>>(
+        "slot_excluded_poses", std::vector<std::string>{});
+    this->declare_parameter<double>("slot_margin_cap_m", 0.20);
+    this->declare_parameter<double>("slot_tie_epsilon_m", 0.01);
+    // Chegada no slot nomeado: o creep sob carga (~0.13 rad em j3) vale
+    // ~2,6 cm; 4 cm separa "chegou" de "parou longe".
+    this->declare_parameter<double>("slot_named_pose_error_m", 0.04);
+    // Abaixo desta margem os corpos se sobrepoem; -1.0 = nunca recusar
+    // (decisao do operador: "coloca no menos ruim"). Para nunca empilhar: -0.025.
+    this->declare_parameter<double>("slot_overlap_refuse_margin_m", -1.0);
     reloadSlotParameters();
     RCLCPP_WARN(
         get_logger(),
@@ -589,6 +604,12 @@ void PlaceActionServer::reloadSlotParameters()
         this->get_parameter("slot_container_clearance_m").as_double();
     slot_memory_enabled_ = this->get_parameter("slot_memory_enabled").as_bool();
     slot_memory_ttl_sec_ = this->get_parameter("slot_memory_ttl_sec").as_double();
+    slot_excluded_poses_ = this->get_parameter("slot_excluded_poses").as_string_array();
+    slot_margin_cap_m_ = this->get_parameter("slot_margin_cap_m").as_double();
+    slot_tie_epsilon_m_ = this->get_parameter("slot_tie_epsilon_m").as_double();
+    slot_named_pose_error_m_ = this->get_parameter("slot_named_pose_error_m").as_double();
+    slot_overlap_refuse_margin_m_ =
+        this->get_parameter("slot_overlap_refuse_margin_m").as_double();
 }
 
 void PlaceActionServer::reloadSurfaceParameters()

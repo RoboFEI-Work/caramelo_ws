@@ -1,3 +1,5 @@
+// EMPILHAMENTO (stack_on): le a base da pilha pela mediana (ou pela
+// memoria), calcula a altura do proximo nivel e solta o cubo em cima.
 #include "place_action_server.hpp"
 
 /// Le a base da pilha pela MEDIANA e, se nao juntar leituras suficientes

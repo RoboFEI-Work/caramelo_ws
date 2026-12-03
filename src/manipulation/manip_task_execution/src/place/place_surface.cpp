@@ -1,3 +1,8 @@
+// Place na SUPERFICIE LIVRE da mesa: observa o tampo, le o mapa top-down do
+// workstation_surface_node, pede um ponto livre ao surface_place_planner
+// (regras do rulebook), valida pela IK propria e desce. A frente da mesa
+// medida pelo LiDAR confere a vista pela camera. Tambem a altura do alvo por
+// mesa.
 #include "place_action_server.hpp"
 
 /// 2026-11-26: o mesmo para o place no TAMPO (superficie livre).

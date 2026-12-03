@@ -267,8 +267,17 @@ Formato: data · decisão · motivo · consequências · origem · status.
 
 ## 2026-12-02 — Limpeza do pick/place (T80)
 - Decisao (operador): so' pick/place; pode apagar legados/fallback e a voz; pode simplificar; validacao em bancada.
-- Apagado: manip_audio e toda a voz; tentativa 3 do pick pelo MoveIt/pick_ik; escolha de slot por camera do place
-  (superficie -> pose fixa); re-pega da pilha, esforco no container e parede pelo LiDAR (desligados por padrao);
+- Apagado: manip_audio e toda a voz; tentativa 3 do pick pelo MoveIt/pick_ik; re-pega da pilha, esforco no container e parede pelo LiDAR (desligados por padrao);
   parametros de MoveIt no cliente (ompl.*, kinematics) que ninguem lia.
 - Estrutura: core/ (comum), src/pick/, src/place/, manip_utils (puro). Regra: nenhum arquivo acima de ~800 linhas.
 - Consequencia: comportamento so' muda nos casos apagados (ver historico); robo ainda nao testado. Status: vigente.
+
+## 2026-12-02 — Escolha de slot por camera de volta no place (T80)
+- Correcao do operador: "o place tem que ser escolhido pelo slot da camera e nao pelas poses fixas". A etapa 2
+  tinha trocado superficie -> slot por camera por superficie -> pose fixa; volta a ordem da competicao:
+  superficie livre -> escolha entre MesaX / MesaX.N pela camera (src/place/place_table_slots.cpp). Pose fixa so'
+  sobra fora da guarda (slot_selection_enabled=false, goal sem ws, mesa fora de slot_table_poses) ou se o SRDF
+  nao tiver a central + 1.
+- Escolha minha: XY livre (slot_fallback_free_xy) e olhar a mesa de garra vazia (slot_observe_empty_gripper_first)
+  NAO voltaram: o launch deixava os dois desligados. Tambem nao voltou surface_fallback_legacy_slots (o fallback
+  e' sempre o slot). Status: vigente, so' bancada.

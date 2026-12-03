@@ -1,3 +1,5 @@
+// MESA DE PRECISAO (PP): mede o furo e o cubo pela camera (pp_furo_node),
+// solta no slot e, se o cubo ficou fora do furo, empurra com os dedos.
 #include "place_action_server.hpp"
 
 bool PlaceActionServer::isPpSlot(const std::string & frame) const

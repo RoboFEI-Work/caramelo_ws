@@ -1,3 +1,7 @@
+// ArmMotion (contrato em core/arm_motion.hpp): cria os MoveGroupInterface,
+// planeja e executa com prazo (e espera o braco assentar), move por juntas em
+// duas etapas (algumas juntas primeiro ou por ultimo) e leva braco + garra
+// juntos ate uma pose nomeada. Usado pelo pick e pelo place.
 #include "manip_task_execution/core/arm_motion.hpp"
 
 #include <algorithm>

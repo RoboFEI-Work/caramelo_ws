@@ -1,3 +1,6 @@
+// GripperEffort (contrato em core/gripper_effort.hpp): le o esforco dos
+// motores da garra em /dynamic_joint_states e decide se ela fechou SOBRE um
+// objeto (esforco minimo e aumento em relacao a garra aberta).
 #include "manip_task_execution/core/gripper_effort.hpp"
 
 #include <cmath>

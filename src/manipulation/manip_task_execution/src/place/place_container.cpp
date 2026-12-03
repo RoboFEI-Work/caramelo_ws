@@ -1,3 +1,5 @@
+// Place em CONTAINER por cor: acha o container (vermelho/azul) pela camera,
+// escolhe um dos lugares dentro dele, calcula a altura e solta.
 #include "place_action_server.hpp"
 
 /// Desloca `target` (x,y) para um dos candidatos de

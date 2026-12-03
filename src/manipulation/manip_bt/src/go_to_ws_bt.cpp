@@ -1,3 +1,5 @@
+// Folha GoToWS (navegacao ate a estacao, docking e gate de pose): ver
+// go_to_ws_bt.hpp.
 #include "manip_bt/go_to_ws_bt.hpp"
 
 #include <rclcpp_action/exceptions.hpp>

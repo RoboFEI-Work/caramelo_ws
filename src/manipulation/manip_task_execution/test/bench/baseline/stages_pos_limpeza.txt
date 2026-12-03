@@ -12,7 +12,7 @@ stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > f
 
 ## place_superficie_ws1 (place)
 resultado: success=True skipped=False unreachable=False fail_reason=''
-stages: opening_gripper > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > opening_gripper_final > returning_pegar_obj_final > done
+stages: opening_gripper > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > observing_table > selecting_slot > going_table_slot > verifying_slot_arrival > opening_gripper_final > returning_pegar_obj_final > done
 
 ## pick_mesa_tag6_b (pick)
 resultado: success=True skipped=False unreachable=False fail_reason=''
@@ -20,7 +20,7 @@ stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > f
 
 ## place_container_azul (place)
 resultado: success=True skipped=False unreachable=False fail_reason=''
-stages: opening_gripper > container_pre_observe > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > opening_gripper_final > returning_pegar_obj_final > done
+stages: opening_gripper > container_pre_observe > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > observing_table > selecting_slot > going_table_slot > verifying_slot_arrival > opening_gripper_final > returning_pegar_obj_final > done
 
 ## pick_mesa_tag6_c (pick)
 resultado: success=True skipped=False unreachable=False fail_reason=''

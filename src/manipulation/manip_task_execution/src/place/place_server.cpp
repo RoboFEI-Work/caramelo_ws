@@ -1,3 +1,6 @@
+// Ciclo de vida do goal do place: aceitar/cancelar, feedback de stage, lock
+// do manipulador, execute() e runPlaceCycle (tirar o cubo do container de
+// bordo, ir ao alvo, soltar, voltar e gravar onde soltou).
 #include "place_action_server.hpp"
 
 void PlaceActionServer::publishStage(

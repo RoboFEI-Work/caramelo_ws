@@ -1,3 +1,5 @@
+// main do no place_action_server (action /place_tag): sobe o
+// PlaceActionServer e gira o no (o execute de cada goal roda numa thread propria).
 #include "place_action_server.hpp"
 
 int main(int argc, char** argv)

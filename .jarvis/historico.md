@@ -699,3 +699,23 @@ Fontes: transcrições em `~/.claude/projects/-home-robofei-work-caramelo-ws/` (
   baseline/stages_pos_limpeza.txt); bancadas de missao: reach_queue, pose_gate, amt (8 casos) e replan ok;
   run_retry_scenario falha tambem no codigo de ANTES da limpeza (confirmado numa worktree em 7a299ed): pre-existente.
   O replan falhou 1 vez com a maquina compilando em paralelo e passou ao repetir parado.
+
+## 2026-12-02 — T80: escolha de slot por camera restaurada
+- Pedido do operador: "o place tem que ser escolhido pelo slot da camera e nao pelas poses fixas".
+- Novo src/place/place_table_slots.cpp com enumerateTableSlots, marginAt, bestCandidate, sideOf, goToNamedSlot,
+  placeWithSlotSelection, tryPlaceAtSlot (codigo de 5eb6f79 sem voz, sem XY livre e sem a observacao de garra
+  vazia). Params de volta: slot_excluded_poses, slot_margin_cap_m, slot_tie_epsilon_m, slot_named_pose_error_m,
+  slot_overlap_refuse_margin_m (mesmos defaults). place_target.cpp: superficie -> placeWithSlotSelection.
+- Verificado: build sem warnings; bancada mock IDENTICA a linha de base de antes da limpeza (stages_etapa0.txt,
+  11/11); baseline/stages_pos_limpeza.txt regravado. Nada testado no robo.
+
+## 2026-12-02 — T80: comentario de cabecalho em cada arquivo + README do manipulador
+- Pedido do operador: "coloque um comentario em cada codigo que explica o que cada um faz. Tambem atualize o readme
+  do manipulador".
+- Comentario de abertura (o que o arquivo faz) nos 31 arquivos de src/manipulation que nao tinham: src/pick/*,
+  src/place/*, src/core/*.cpp, manip_utils.cpp, manip_bt/src/{amt1_sort,go_to_named_pose,go_to_ws,
+  mission_map_config,nudge_base,reach_queue}*.cpp, manip_hardware (3), manip_moveit_config/move_group.launch.py.
+  amt1_sort_bt.hpp corrigido (o server e' o amt_sort_node.py, nao mais amt1_sort_action_node).
+- src/manipulation/README.md: secao "Por dentro do manip_task_execution" (mapa dos arquivos de pick/, place/, core/
+  e libs; fluxo da mesa comum superficie -> slot pela camera -> pose fixa) e lista completa das bancadas de missao.
+- Verificado: build manip_task_execution, manip_bt e manip_hardware sem warnings. Nao commitado.

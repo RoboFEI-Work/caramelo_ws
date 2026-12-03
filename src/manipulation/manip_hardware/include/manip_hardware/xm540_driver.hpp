@@ -1,3 +1,6 @@
+// Driver dos servos Dynamixel X (XM540) pelo Dynamixel SDK: abre a porta,
+// liga/desliga torque, troca o modo (posicao/velocidade) e le/escreve todos
+// os motores numa transacao so' (GroupSyncRead/GroupSyncWrite).
 #ifndef XM540_DRIVER_HPP
 #define XM540_DRIVER_HPP
 

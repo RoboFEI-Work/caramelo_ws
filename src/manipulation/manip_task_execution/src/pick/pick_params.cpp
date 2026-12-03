@@ -1,3 +1,6 @@
+// Construtor do pick: declara os parametros, cria o server da action
+// /pick_tag, o TF, os MoveGroupInterface e as pecas comuns (core/). Tambem a
+// escada de inclinacao da mesa e a configuracao do grupo do braco.
 #include "pick_action_server.hpp"
 
 PickActionServer::PickActionServer()

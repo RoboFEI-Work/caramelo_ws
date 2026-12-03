@@ -1,3 +1,6 @@
+// Pick na PRATELEIRA (MesaSh): re da base antes do pick (servico do
+// dock_align_node), IK propria com a garra a 45 graus (kMiddle), entrada na
+// prateleira e saida de volta sem raspar.
 #include "pick_action_server.hpp"
 
 /// Re da base antes do pick da shelf (servico do dock_align_node). Falha so'

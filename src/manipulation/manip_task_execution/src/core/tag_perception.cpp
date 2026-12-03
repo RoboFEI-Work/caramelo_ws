@@ -1,3 +1,7 @@
+// TagPerception (contrato em core/tag_perception.hpp): busca a pose de uma
+// tag no TF so' se a deteccao for recente, espera ate ela aparecer, tira a
+// mediana de varias leituras e espera a camera do punho comecar a mandar
+// imagem.
 #include "manip_task_execution/core/tag_perception.hpp"
 
 #include <algorithm>

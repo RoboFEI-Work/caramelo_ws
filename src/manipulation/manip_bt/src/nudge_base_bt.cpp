@@ -1,3 +1,4 @@
+// Folha NudgeBase (ajuste lateral da base): ver nudge_base_bt.hpp.
 #include "manip_bt/nudge_base_bt.hpp"
 
 #include "manip_bt/bt_node_name.hpp"

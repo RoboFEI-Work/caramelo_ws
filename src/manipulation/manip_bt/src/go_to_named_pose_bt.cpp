@@ -1,3 +1,4 @@
+// Folha GoToNamedPose: ver go_to_named_pose_bt.hpp.
 #include "manip_bt/go_to_named_pose_bt.hpp"
 
 #include <rclcpp/rclcpp.hpp>

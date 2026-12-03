@@ -1,3 +1,5 @@
+// Folha AMT1Sort: cliente da action /amt1_sort (amt_sort_node.py do
+// manip_bringup). Ver amt1_sort_bt.hpp.
 #include "manip_bt/amt1_sort_bt.hpp"
 
 #include "manip_bt/bt_node_name.hpp"

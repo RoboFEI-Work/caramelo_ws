@@ -1,3 +1,8 @@
+// Para onde o place vai: classifica o alvo (mesa, prateleira, container,
+// tag), passa pelo waypoint da prateleira, escolhe o caminho da mesa comum
+// (superficie livre -> slot pela camera) e aproxima alvos de TF pela IK
+// propria. Tambem devolve o cubo ao container de bordo quando nao da para
+// entregar.
 #include "place_action_server.hpp"
 
 bool PlaceActionServer::isContainerTarget(const std::string & target)
@@ -391,13 +396,14 @@ bool PlaceActionServer::moveToPlaceTarget(
             }
         }
 
-        // Mesa comum de uma WS: superficie livre pela camera (2026-10-19). Sem
-        // entrega por ela, a pose fixa da mesa (2026-12-02, limpeza: a escolha
-        // de slot por camera de 2026-08-21, que ficava no meio, saiu).
-        {
-            const auto goal = goal_handle->get_goal();
-            std::string why;
-            if (surface_place_enabled_ && slotSelectionApplies(table_pose, goal->ws, &why)) {
+        // Mesa comum de uma WS: superficie livre pela camera (2026-10-19); sem
+        // entrega por ela, escolha de slot MesaX / MesaX.N pela camera
+        // (2026-08-21). 2026-12-02: o operador pediu o slot pela camera e nao
+        // a pose fixa depois da superficie (a limpeza tinha tirado esse passo).
+        const auto goal = goal_handle->get_goal();
+        std::string why;
+        if (slotSelectionApplies(table_pose, goal->ws, &why)) {
+            if (surface_place_enabled_) {
                 const SurfaceOutcome out = placeWithSurfacePlanner(
                     arm, table_pose, manip_task_execution::normalizedWs(goal->ws), goal->tag_frame, goal_handle);
                 if (out == SurfaceOutcome::kOk) {
@@ -414,8 +420,8 @@ bool PlaceActionServer::moveToPlaceTarget(
                 }
                 RCLCPP_WARN(
                     get_logger(),
-                    "[SUPERFICIE] sem entrega pela superficie (%s) — vou para a pose fixa '%s'.",
-                    surfaceFailReason(out).c_str(), table_pose.c_str());
+                    "[SUPERFICIE] sem entrega pela superficie (%s) — escolhendo o slot de %s "
+                    "pela camera.", surfaceFailReason(out).c_str(), table_pose.c_str());
                 if (surface_arm_moved_) {
                     publishStage(goal_handle, "surface_return_pegar_obj");
                     arm->setStartStateToCurrentState();
@@ -427,11 +433,14 @@ bool PlaceActionServer::moveToPlaceTarget(
                     }
                     surface_arm_moved_ = false;
                 }
-            } else if (!isShelfPlaceTarget(table_pose)) {
-                RCLCPP_INFO(
-                    get_logger(), "[SLOT] pose fixa '%s' (%s).", table_pose.c_str(),
-                    surface_place_enabled_ ? why.c_str() : "surface_place_enabled=false");
             }
+            return placeWithSlotSelection(
+                arm, table_pose, manip_task_execution::normalizedWs(goal->ws), goal->tag_frame,
+                goal_handle);
+        }
+        if (!isShelfPlaceTarget(table_pose)) {
+            RCLCPP_INFO(
+                get_logger(), "[SLOT] pose fixa '%s' (%s).", table_pose.c_str(), why.c_str());
         }
 
         if (!isShelfPlaceTarget(table_pose)) {

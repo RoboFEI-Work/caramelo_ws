@@ -1,3 +1,7 @@
+// Pick na MESA: IK propria a partir da tag (escada de inclinacoes), descida,
+// conferencia de onde a ponta parou pela FK, subida depois de pegar e o
+// tratamento de "tag vista mas fora de alcance" (unreachable + sugestao de
+// deslocamento lateral da base).
 #include "pick_action_server.hpp"
 
 // Confere ONDE a ponta realmente parou depois de executar (2026-08-12): sem

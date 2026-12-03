@@ -1,3 +1,7 @@
+// Ciclo de vida do goal do pick: aceitar/cancelar, feedback de stage, espera
+// interrompivel, lock do manipulador e o execute(), que chama runPickCycle e
+// monta o resultado (sucesso, motivo da falha, unreachable, sugestao de
+// deslocamento da base).
 #include "pick_action_server.hpp"
 
 void PickActionServer::publishStage(

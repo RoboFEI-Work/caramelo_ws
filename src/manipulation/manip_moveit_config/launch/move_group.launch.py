@@ -1,3 +1,6 @@
+# move_group so' do braco (sem a base), gerado pelo MoveIt Setup Assistant.
+# No robo use o manip_stack.launch.py (manip_bringup), que sobe o move_group
+# do Caramelo completo.
 from moveit_configs_utils import MoveItConfigsBuilder
 from moveit_configs_utils.launches import generate_move_group_launch
 

@@ -1,3 +1,5 @@
+// Declaracao do plugin ros2_control do braco (implementacao em
+// arm_hardware_interface.cpp).
 #ifndef ARM_HARDWARE_INTERFACE_HPP
 #define ARM_HARDWARE_INTERFACE_HPP
 

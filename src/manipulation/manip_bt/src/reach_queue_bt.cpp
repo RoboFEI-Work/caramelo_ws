@@ -1,3 +1,5 @@
+// No de controle ReachQueue (fila de alcance por estacao): ver
+// reach_queue_bt.hpp.
 #include "manip_bt/reach_queue_bt.hpp"
 
 #include <behaviortree_cpp_v3/exceptions.h>
