@@ -53,7 +53,7 @@ antes — o rulebook isenta esses casos da regra dos 2 cm.
 | Mapa da mesa (nó Python, OpenCV) | `src/manipulation/manip_bringup/scripts/workstation_surface_node.py` |
 | Parâmetros do mapa | `src/manipulation/manip_bringup/config/workstation_surface.yaml` |
 | Regras do rulebook + candidatos (C++ puro, gtest) | `src/manipulation/manip_task_execution/{include/manip_task_execution,src}/surface_place_planner.{hpp,cpp}` |
-| Integração no place (observação, IK, descida) | `src/manipulation/manip_task_execution/src/mtc_place_action_node.cpp` (`placeWithSurfacePlanner`) |
+| Integração no place (observação, IK, descida) | `src/manipulation/manip_task_execution/src/place/place_surface.cpp` (`placeWithSurfacePlanner`) |
 | `wall_sides` no goal / porta do BT / executor | `my_robot_msgs/action/PlaceTag.action`, `manip_bt/src/place_tag_bt.cpp`, `manip_bt/src/bt_yaml_executor.cpp`, `manip_bt/src/mission_map_config.cpp` |
 | Paredes por estação (por mapa) | `src/caramelo_mapping/maps/<mapa>/ws_table_mapping.yaml` (bloco `ws_walls`) |
 | Launch (nó + args) | `src/manipulation/manip_bringup/launch/manip_stack.launch.py` |

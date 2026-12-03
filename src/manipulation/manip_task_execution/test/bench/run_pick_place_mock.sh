@@ -8,7 +8,9 @@
 # bancada nao pode tocar no do robo). Processos mortos pelo grupo no fim.
 #
 # Uso: run_pick_place_mock.sh <arquivo_de_saida>
-# Compare com: diff baseline/stages.txt <arquivo_de_saida>
+# Compare com: diff baseline/stages_pos_limpeza.txt <arquivo_de_saida>
+# (baseline/stages_etapa0.txt = antes da limpeza de 2026-12-02; a diferenca
+#  esperada sao os 2 places de mesa que usavam a escolha de slot legada.)
 set -u
 SAIDA="$(realpath -m "${1:?uso: $0 <arquivo_de_saida>}")"
 AQUI="$(cd "$(dirname "$0")" && pwd)"

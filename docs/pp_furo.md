@@ -113,7 +113,7 @@ Testes: `test/test_pp_furo.py` (foto da arena + não-regressão dos quadros do l
 
 Pedido do operador: depois de soltar, ver onde o cubo ficou e, se ficou fora do furo, empurrar com
 os dedos (um fecha mais que o outro e a garra reabre para não pegar o cubo de volta).
-Código: `ppAjustarCubo` em `mtc_place_action_node.cpp`, chamado depois da subida que segue a soltura.
+Código: `ppAjustarCubo` em `src/manipulation/manip_task_execution/src/place/place_pp.cpp`, chamado depois da subida que segue a soltura.
 
 1. Volta à 1ª parada do place (de lá a câmera vê o furo inteiro) e lê a tag do cubo e a do slot.
 2. Furo = tag do slot + `pp_ajuste_tag_ate_o_furo_m` na direção do robô. Erro = cubo − furo nessa

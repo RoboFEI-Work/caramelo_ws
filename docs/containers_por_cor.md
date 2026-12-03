@@ -10,7 +10,7 @@ ou da função (`grep -n nome arquivo`); este doc não cita números de linha de
 ```
 task YAML ──task_planner──► place{container_color: RED|BLUE}
    ──executor/PlaceTagBT──► PlaceTag.goal.container_color
-place node (mtc_place_action_node.cpp)
+place node (place/place_container.cpp)
    1. publica a cota da BORDA do container (/manip/container_plane_z)
       = FK(MesaX).z − cubo 0,042 + container_rim_height_m
    2. container_detector_node.py (só durante o place): imagem → HSV → mancha da cor
@@ -26,7 +26,7 @@ Arquivos:
 |---|---|
 | Detector (código) | `src/manipulation/manip_bringup/scripts/container_detector_node.py` |
 | Detector (parâmetros) | `src/manipulation/manip_bringup/config/container_detector.yaml` |
-| Place (código + defaults dos parâmetros) | `src/manipulation/manip_task_execution/src/mtc_place_action_node.cpp` |
+| Place (código + defaults dos parâmetros) | `src/manipulation/manip_task_execution/src/place/place_container.cpp` (codigo) e `place/place_params.cpp` (defaults) |
 | Launch (nós, args, obstáculos) | `src/manipulation/manip_bringup/launch/manip_stack.launch.py` |
 | Planner (container explícito no yaml → `container_color`; a cor do objeto não conta) | `src/manipulation/manip_bt/src/task_planner.cpp` |
 | Executor (valida `container_color`) | `src/manipulation/manip_bt/src/bt_yaml_executor.cpp` |
@@ -55,7 +55,7 @@ Medidas atuais: 170 × 105 × 70 mm (medidas em 25/08). Cubo 42 mm.
 | Altura (parede) no detector | `container_detector.yaml` → `container_height_m` | 0.070 | medido (só corrige o viés da parede) |
 | Tolerância dos lados (mínimo) | `container_detector.yaml` → `dims_tolerance_frac` | 0.6 | blob inteiro precisa medir ≥ 40 % do nominal |
 | Tolerância dos lados (máximo) | `container_detector.yaml` → `dims_tolerance_upper_frac` | 1.0 | blob inteiro pode medir até 2× — de perto as paredes inflam a mancha (27/08: 0,20 × 0,176 m era rejeitado). Blob cortado: só a área conta |
-| **Altura da borda no place** | `mtc_place_action_node.cpp` → `container_rim_height_m` | 0.07 | = altura do container (borda acima do tampo) |
+| **Altura da borda no place** | `place/place_params.cpp` → `container_rim_height_m` | 0.07 | = altura do container (borda acima do tampo) |
 | Folga de soltura | `container_drop_clearance_m` | 0.01 | fundo do cubo acima da borda; o braço afunda ~2,5 cm estendido, então 0,01 = cubo ~1,5 cm dentro |
 | Deslocamento para vários blocos | `container_slot_offsets_long_m` | [0.022, −0.022, 0.0] | ver §1.1; lido a cada place (`ros2 param set /place_action_server …` vale sem relançar) |
 | Deslocamento no lado curto | `container_slot_offsets_short_m` | [0, 0, 0] | só se o lado curto couber 2 cubos com folga |
@@ -143,7 +143,7 @@ Precisa tocar em 5 lugares (todos simples):
    azul, verde]` e um bloco `verde: {enabled: true, frame: ct_verde, h_ranges: [40, 85],
    s_min: 80, s_max: 255, v_min: 40, v_max: 255}`. (O default interno está em
    `container_detector_node.py`, `DEFAULT_COLORS`, mas o yaml manda.)
-2. **Place: cor → frame** — `mtc_place_action_node.cpp`:
+2. **Place: cor → frame** — `place/place_container.cpp`:
    - junto de `container_frame_red`/`container_frame_blue`: declare `container_frame_green`
      ("ct_verde") do mesmo jeito;
    - `containerFrameForColor`: acrescente `if (color == "GREEN") return
@@ -186,7 +186,7 @@ preenchidos **um por vez** (`fillPoly` com vários polígonos sobrepostos abre b
 
 ## 4. Aproximação, descida e saída (place node)
 
-| Parâmetro (default em `mtc_place_action_node.cpp`) | Atual | Quando mexer |
+| Parâmetro (default em `place/place_params.cpp`) | Atual | Quando mexer |
 |---|---|---|
 | `container_tilt_ladder_deg` | [15, 30] | container mais fundo/alto → ferramenta mais inclinada; sempre tenta 0° antes |
 | `stack_pre_lift_m` | 0.05 | altura da pose de elevação (descida vertical parte daqui); ↑ se a garra roçar a borda ao entrar |

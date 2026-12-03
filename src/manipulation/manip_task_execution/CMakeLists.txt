@@ -79,6 +79,14 @@ target_include_directories(place_precision PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
 target_compile_features(place_precision PUBLIC cxx_std_17)
 
+# Contas puras do pick/place (2026-12-02, limpeza; sem ROS, gtest).
+add_library(manip_utils src/manip_utils.cpp)
+target_include_directories(manip_utils PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
+  ${EIGEN3_INCLUDE_DIRS})
+target_compile_features(manip_utils PUBLIC cxx_std_17)
+
 # Infraestrutura comum ao pick e ao place (2026-12-02, limpeza): mover o braco
 # pelo MoveIt com prazo, ler tags pelo TF, esforco da garra e status da action.
 add_library(manip_core
@@ -93,7 +101,7 @@ target_compile_features(manip_core PUBLIC cxx_std_17)
 ament_target_dependencies(manip_core
   "control_msgs" "geometry_msgs" "moveit_ros_planning_interface" "rclcpp" "rclcpp_action"
   "sensor_msgs" "std_msgs" "tf2" "tf2_ros")
-target_link_libraries(manip_core custom_ik)
+target_link_libraries(manip_core custom_ik manip_utils)
 
 # Executavel de conferencia: compara o solver C++ com o script Python do
 # operador numa grade de alvos (pega erro de transcricao).
@@ -101,7 +109,9 @@ add_executable(custom_ik_check src/custom_ik_check.cpp)
 target_compile_features(custom_ik_check PUBLIC cxx_std_17)
 target_link_libraries(custom_ik_check custom_ik reach_shift)
 
-add_executable(mtc_pick_action_node src/mtc_pick_action_node.cpp)
+# 2026-12-02 (limpeza): cada no' e' um header da classe + arquivos por assunto.
+file(GLOB PICK_SOURCES CONFIGURE_DEPENDS src/pick/*.cpp)
+add_executable(mtc_pick_action_node ${PICK_SOURCES})
 target_include_directories(mtc_pick_action_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
@@ -122,7 +132,8 @@ ament_target_dependencies(
 )
 target_link_libraries(mtc_pick_action_node manip_core container_state_store custom_ik reach_shift)
 
-add_executable(mtc_place_action_node src/mtc_place_action_node.cpp)
+file(GLOB PLACE_SOURCES CONFIGURE_DEPENDS src/place/*.cpp)
+add_executable(mtc_place_action_node ${PLACE_SOURCES})
 target_include_directories(mtc_place_action_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
@@ -147,6 +158,7 @@ target_link_libraries(mtc_place_action_node
 
 install(
   TARGETS
+    manip_utils
     manip_core
     container_state_store
     custom_ik
@@ -195,6 +207,9 @@ if(BUILD_TESTING)
   # pilha (classificacao, giro de 90, espiral, assentamento, nivel, decisao).
   ament_add_gtest(test_place_precision test/test_place_precision.cpp TIMEOUT 60)
   target_link_libraries(test_place_precision place_precision)
+  # 2026-12-02: contas puras do pick/place (manip_utils).
+  ament_add_gtest(test_manip_utils test/test_manip_utils.cpp TIMEOUT 60)
+  target_link_libraries(test_manip_utils manip_utils)
   # 2026-11-26: espera de "braco assentou" pela hora de chegada (arm_settle.hpp).
   ament_add_gtest(test_arm_settle_cache test/test_arm_settle_cache.cpp TIMEOUT 60)
   target_include_directories(test_arm_settle_cache PRIVATE

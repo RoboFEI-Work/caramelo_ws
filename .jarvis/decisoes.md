@@ -264,3 +264,11 @@ Formato: data · decisão · motivo · consequências · origem · status.
 - Pedido do operador: "nao tem problema o robo mexer na tag uma vez que ela foi posta [...] identificar onde a tag foi colocada e depois com a garra fazer um leve ajuste"; mais perto da tag de referencia -> fecha 1o a esquerda, depois a direita (a esquerda fecha mais) e abre; mais longe -> o oposto.
 - Decisao: `ppAjustarCubo` (mtc_place_action_node.cpp). O erro e' o do cubo em relacao ao furo, com as duas tags na mesma imagem e furo = tag do slot + 55 mm na direcao do robo. O dedo que empurra e' o do lado para onde o cubo escapou, escolhido pelo TF dos dedos e nao fixo em "esquerda", porque com o punho girado 90 graus o lado depende do giro. Como no place a linha dos dedos fica AO LONGO da fileira, o punho gira 90 graus para empurrar na direcao tag<->furo. Os dedos fecham ate' `gripper_close` (empurra) e 0 (apoio) e abrem em gripper_open. O erro de lado so' vai para o log.
 - Escolhas minhas: tolerancia 6 mm, 1 empurrao, descida na altura da soltura, garra toda aberta na descida (na direcao tag<->furo nao ha vizinhos). Status: vigente, nao testada no robo.
+
+## 2026-12-02 — Limpeza do pick/place (T80)
+- Decisao (operador): so' pick/place; pode apagar legados/fallback e a voz; pode simplificar; validacao em bancada.
+- Apagado: manip_audio e toda a voz; tentativa 3 do pick pelo MoveIt/pick_ik; escolha de slot por camera do place
+  (superficie -> pose fixa); re-pega da pilha, esforco no container e parede pelo LiDAR (desligados por padrao);
+  parametros de MoveIt no cliente (ompl.*, kinematics) que ninguem lia.
+- Estrutura: core/ (comum), src/pick/, src/place/, manip_utils (puro). Regra: nenhum arquivo acima de ~800 linhas.
+- Consequencia: comportamento so' muda nos casos apagados (ver historico); robo ainda nao testado. Status: vigente.

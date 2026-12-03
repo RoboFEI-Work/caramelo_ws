@@ -1,0 +1,44 @@
+## pick_mesa_tag5 (pick)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > final_approach_custom_down > pre_ik_tcp2 > re_detecting_at_tcp2 > re_detecting_after_j1 > closing_gripper > lifting_after_grasp > going_pre_container > going_container > opening_gripper > going pre_container_final > done
+
+## place_pose_fixa_tag5 (place)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: opening_gripper > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > opening_gripper_final > returning_pegar_obj_final > done
+
+## pick_mesa_tag6 (pick)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > final_approach_custom_down > pre_ik_tcp2 > re_detecting_at_tcp2 > re_detecting_after_j1 > closing_gripper > lifting_after_grasp > going_pre_container > going_container > opening_gripper > going pre_container_final > done
+
+## place_superficie_ws1 (place)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: opening_gripper > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > opening_gripper_final > returning_pegar_obj_final > done
+
+## pick_mesa_tag6_b (pick)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > final_approach_custom_down > pre_ik_tcp2 > re_detecting_at_tcp2 > re_detecting_after_j1 > closing_gripper > lifting_after_grasp > going_pre_container > going_container > opening_gripper > going pre_container_final > done
+
+## place_container_azul (place)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: opening_gripper > container_pre_observe > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > opening_gripper_final > returning_pegar_obj_final > done
+
+## pick_mesa_tag6_c (pick)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: going_pegar_obj > detecting_tag > pre_approach > camera_xy_alignment > final_approach_custom_down > pre_ik_tcp2 > re_detecting_at_tcp2 > re_detecting_after_j1 > closing_gripper > lifting_after_grasp > going_pre_container > going_container > opening_gripper > going pre_container_final > done
+
+## place_pilha_sobre_tag5 (place)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: opening_gripper > stack_pre_observe > stack_pre_observe_tcp2 > stack_pre_observe_return > going_pre_container > going_container > closing_gripper > returning_pre_container > going_pegar_obj > going_table > stack_using_preseen_base > stack_pre_pose > stack_final_approach > opening_gripper_final > stack_lift_after_release > stack_verifying > returning_pegar_obj_final > done
+
+## pick_prateleira_tag9 (pick)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: shelf_recuando_base > going_pegar_obj > detecting_tag > shelf_phase1 > shelf_phase2 > closing_gripper > shelf_retreat > going_pre_container > going_container > opening_gripper > going pre_container_final > done
+
+## place_prateleira (place)
+resultado: success=True skipped=False unreachable=False fail_reason=''
+stages: opening_gripper > going_pre_container > going_container > closing_gripper > returning_pre_container > going_table > shelf_waypoint > opening_gripper_final > returning_shelf_waypoint_final > returning_home_shelf_slow > done
+
+## pick_tag_inexistente (pick)
+resultado: success=True skipped=True unreachable=False fail_reason='tag_nao_encontrada'
+stages: going_pegar_obj > detecting_tag > buscando_tag_1_de_3_tag_esquerda > buscando_tag_2_de_3_tag_direita > buscando_tag_3_de_3_pegar_obj > skipped_after_pick_retries
+

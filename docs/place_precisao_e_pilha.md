@@ -33,7 +33,7 @@ acabou de ser solto**, lida de cima.
 |---|---|
 | Helpers puros (classificação, giro de 90°, espiral, assentamento, nível da pilha, decisão) | `src/manipulation/manip_task_execution/{include/manip_task_execution,src}/place_precision.{hpp,cpp}` |
 | gtest dos helpers | `src/manipulation/manip_task_execution/test/test_place_precision.cpp` |
-| Integração no nó de place | `src/manipulation/manip_task_execution/src/mtc_place_action_node.cpp` (`placeIntoPrecisionSlot`, `placeStackedOnFrame`, `verifyAndCorrectStackedCube`, `dropCubeAt` + `solveDropLadder`, `regraspCube`, `observePlacedCube`, `retractAfterLeavingCube`) |
+| Integração no nó de place | `src/manipulation/manip_task_execution/src/place/place_stack.cpp`, `place_stack_check.cpp`, `place_pp.cpp` (desde 2026-12-02; `placeIntoPrecisionSlot`, `placeStackedOnFrame`, `verifyStackedCube`, `dropCubeAt` + `solveDropLadder`, `regraspCube`, `observePlacedCube`, `retractAfterLeavingCube`) |
 | Conferência de alcance offline | `custom_ik_check` (lib/manip_task_execution do install) |
 
 ## 2. Como o nó decide o modo (`classifyStackTarget`)

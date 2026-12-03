@@ -686,3 +686,16 @@ Fontes: transcrições em `~/.claude/projects/-home-robofei-work-caramelo-ws/` (
   manip_bt gtests ok; pytest manip_bringup 102 ok; bancada mock = linha de base exceto os 2 cenarios que usavam a
   escolha legada (agora pose fixa). Bancada de missao run_retry_scenario: 1 falha PRE-EXISTENTE (espera a ordem
   "place antes de pick" na re-tentativa; o planner mudou isso em 20/11, commit 69472a1). Nada testado no robo.
+
+## 2026-12-02 — T80 Etapa 3: pick/place divididos por assunto
+- mtc_pick_action_node.cpp e mtc_place_action_node.cpp viraram src/pick/ (header da classe + params, server,
+  cycle, table, shelf, tag_search, main) e src/place/ (header + params, server, target, surface, table_memory,
+  stack, stack_check, pp, container, main). Divisao mecanica (scripts em scratchpad): declaracoes no header na
+  mesma ordem, definicoes fora da classe; comportamento igual.
+- Contas puras (wrapAngle, escada de inclinacao — estava duplicada no pick e no place —, eixo/yaw da PP, chave=valor,
+  nome da WS) foram para a lib manip_utils com gtest (test_manip_utils, 6 testes).
+- Comentarios historicos longos condensados; codigo morto comentado apagado; docs apontam para os arquivos novos.
+- Verificado: build sem warnings; gtests manip_task_execution 89 ok; bancada mock IDENTICA a da etapa 2 (gravada em
+  baseline/stages_pos_limpeza.txt); bancadas de missao: reach_queue, pose_gate, amt (8 casos) e replan ok;
+  run_retry_scenario falha tambem no codigo de ANTES da limpeza (confirmado numa worktree em 7a299ed): pre-existente.
+  O replan falhou 1 vez com a maquina compilando em paralelo e passou ao repetir parado.
