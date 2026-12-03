@@ -1,5 +1,7 @@
 # Voz do robô (`manip_audio/speech_node`)
 
+> **Historico.** A voz foi removida em 2026-12-02 na limpeza pos-competicao; o pacote `manip_audio` saiu do workspace e esta no historico do git. Este documento descreve como ela era.
+
 A voz existe para o operador **ouvir o que o robô está fazendo** sem olhar o log. Dois
 compromissos que o nó garante sempre:
 

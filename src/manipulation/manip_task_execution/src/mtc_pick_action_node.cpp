@@ -116,214 +116,9 @@ public:
             }
         }
 
-        // Defaults ompl.* mantidos por compatibilidade com launches antigos que
-        // passavam esses parametros ao no. Nada neste processo os le: o
-        // MoveGroupInterface delega o planejamento ao move_group, que carrega a
-        // propria config. Candidatos a cair apos conferir na bancada.
-        if (!this->has_parameter("ompl.planning_plugins")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.planning_plugins",
-                std::vector<std::string>{"ompl_interface/OMPLPlanner"});
-        }
-        if (!this->has_parameter("ompl.planning_plugin")) {
-            this->declare_parameter<std::string>(
-                "ompl.planning_plugin",
-                "ompl_interface/OMPLPlanner");
-        }
-        if (!this->has_parameter("ompl.request_adapters")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.request_adapters",
-                std::vector<std::string>{
-                    "default_planning_request_adapters/ResolveConstraintFrames",
-                    "default_planning_request_adapters/ValidateWorkspaceBounds",
-                    "default_planning_request_adapters/CheckStartStateBounds",
-                    "default_planning_request_adapters/CheckStartStateCollision"
-                });
-        }
-        if (!this->has_parameter("ompl.response_adapters")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.response_adapters",
-                std::vector<std::string>{
-                    "default_planning_response_adapters/ValidateSolution",
-                    "default_planning_response_adapters/DisplayMotionPath"
-                });
-        }
-        if (!this->has_parameter("ompl.start_state_max_bounds_error")) {
-            this->declare_parameter<double>(
-                "ompl.start_state_max_bounds_error",
-                0.1);
-        }
-
-        // Garante que o MoveGroupInterface instancie a IK (pick_ik) para alvos
-        // aproximados quando o no sobe sem os parametros do launch do MoveIt.
-        if (!this->has_parameter("robot_description_kinematics.arm.kinematics_solver")) {
-            this->declare_parameter<std::string>(
-                "robot_description_kinematics.arm.kinematics_solver",
-                "pick_ik/PickIkPlugin");
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.kinematics_solver_timeout")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.kinematics_solver_timeout",
-                0.2);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.mode")) {
-            this->declare_parameter<std::string>(
-                "robot_description_kinematics.arm.mode",
-                "global");
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.position_scale")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.position_scale",
-                1.0);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.rotation_scale")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.rotation_scale",
-                0.03);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.position_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.position_threshold",
-                0.002);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.orientation_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.orientation_threshold",
-                0.30);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.solve_type")) {
-            this->declare_parameter<std::string>(
-                "robot_description_kinematics.arm.solve_type",
-                "Speed");
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.position_only_ik")) {
-            this->declare_parameter<bool>(
-                "robot_description_kinematics.arm.position_only_ik",
-                false);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.cost_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.cost_threshold",
-                0.001);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.minimal_displacement_weight")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.minimal_displacement_weight",
-                0.02);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.gd_step_size")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.gd_step_size",
-                0.0008);
-        }
-
-        // Forma sem prefixo mantida por compatibilidade com launches antigos que
-        // passam config/kinematics.yaml direto a este no.
-        if (!this->has_parameter("arm.kinematics_solver")) {
-            this->declare_parameter<std::string>(
-                "arm.kinematics_solver",
-                "pick_ik/PickIkPlugin");
-        }
-        if (!this->has_parameter("arm.kinematics_solver_timeout")) {
-            this->declare_parameter<double>(
-                "arm.kinematics_solver_timeout",
-                0.2);
-        }
-        if (!this->has_parameter("arm.mode")) {
-            this->declare_parameter<std::string>(
-                "arm.mode",
-                "global");
-        }
-        if (!this->has_parameter("arm.position_scale")) {
-            this->declare_parameter<double>(
-                "arm.position_scale",
-                1.0);
-        }
-        if (!this->has_parameter("arm.rotation_scale")) {
-            this->declare_parameter<double>(
-                "arm.rotation_scale",
-                0.03);
-        }
-        if (!this->has_parameter("arm.position_threshold")) {
-            this->declare_parameter<double>(
-                "arm.position_threshold",
-                0.002);
-        }
-        if (!this->has_parameter("arm.orientation_threshold")) {
-            this->declare_parameter<double>(
-                "arm.orientation_threshold",
-                0.30);
-        }
-        if (!this->has_parameter("arm.solve_type")) {
-            this->declare_parameter<std::string>(
-                "arm.solve_type",
-                "Speed");
-        }
-        if (!this->has_parameter("arm.position_only_ik")) {
-            this->declare_parameter<bool>(
-                "arm.position_only_ik",
-                false);
-        }
-        if (!this->has_parameter("arm.cost_threshold")) {
-            this->declare_parameter<double>(
-                "arm.cost_threshold",
-                0.001);
-        }
-        if (!this->has_parameter("arm.minimal_displacement_weight")) {
-            this->declare_parameter<double>(
-                "arm.minimal_displacement_weight",
-                0.02);
-        }
-        if (!this->has_parameter("arm.gd_step_size")) {
-            this->declare_parameter<double>(
-                "arm.gd_step_size",
-                0.0008);
-        }
-
-        std::vector<std::string> planning_plugins;
-        if (!this->get_parameter("ompl.planning_plugins", planning_plugins) ||
-            planning_plugins.empty() || planning_plugins.front().empty())
-        {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "ompl.planning_plugins",
-                    std::vector<std::string>{"ompl_interface/OMPLPlanner"}));
-        }
-
-        std::string planning_plugin;
-        if (!this->get_parameter("ompl.planning_plugin", planning_plugin) || planning_plugin.empty()) {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "ompl.planning_plugin",
-                    "ompl_interface/OMPLPlanner"));
-        }
-
-        std::string kinematics_solver;
-        if (!this->get_parameter(
-                "robot_description_kinematics.arm.kinematics_solver",
-                kinematics_solver) ||
-            kinematics_solver.empty())
-        {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "robot_description_kinematics.arm.kinematics_solver",
-                    "pick_ik/PickIkPlugin"));
-        }
-
-        if (!this->get_parameter("arm.kinematics_solver", kinematics_solver) || kinematics_solver.empty()) {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "arm.kinematics_solver",
-                    "pick_ik/PickIkPlugin"));
-        }
 
 
 
-        // 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"):
-        // sem voz por padrao (speech_enabled:=true volta).
-        speech_enabled_ = this->declare_parameter<bool>("speech_enabled", false);
-        speech_publisher_ =
-            this->create_publisher<std_msgs::msg::String>("/manip/speech", 10);
 
         // Item 3.10 (gate da percepcao): com a camera desligada fora do
         // pick/place, o 1o frame demora ~2,6s a voltar e o estagio
@@ -356,21 +151,6 @@ public:
         // o nome ficou por compatibilidade com launches salvos.
         shelf_ik_reference_frame_ = this->declare_parameter<std::string>(
             "shelf_ik_reference_frame", "manip_base_link");
-
-        // Depuracao de campo do ladder da mesa: 0 = automatico (1-2 down,
-        // 3+ MoveIt); 1/2 forca a IK custom por cima e 3 forca o MoveIt em
-        // TODAS as tentativas (torna o teste de um degrau deterministico).
-        // 2026-08-28: a pega FRONTAL (antigo degrau 2, 90 graus) foi
-        // REMOVIDA a pedido do operador — o valor 2 continua aceito por
-        // compatibilidade com launches salvos, mas vale o mesmo que 1.
-        force_table_ik_strategy_ = this->declare_parameter<int>(
-            "force_table_ik_strategy", 0);
-        if (force_table_ik_strategy_ == 2) {
-            RCLCPP_WARN(
-                this->get_logger(),
-                "force_table_ik_strategy=2 (pega frontal) nao existe mais "
-                "desde 2026-08-28: tratado como 1 (IK custom por cima).");
-        }
         // 2026-08-24 (pedido do operador: "sempre pegar por cima"): a pegada
         // top-down ESTRITA so alcanca ~0,365 m de raio (z ~0,04). Antes de
         // desistir do "por cima", cada tentativa custom tenta a ferramenta
@@ -503,124 +283,10 @@ public:
             "shelf_phase3_j4_delta_deg", 0.0);
         shelf_phase3_j3_delta_deg_ = this->declare_parameter<double>(
             "shelf_phase3_j3_delta_deg", 0.0);
-
-
         grasp_retry_attempts_ =
             this->declare_parameter<int>("grasp_retry_attempts", 2);
-        switch_ik_after_failed_grasp_ =
-            this->declare_parameter<bool>("switch_ik_after_failed_grasp", true);
-        primary_ik_profile_.solver =
-            this->declare_parameter<std::string>(
-                "attempt_1_ik_solver",
-                "pick_ik/PickIkPlugin");
-        second_ik_profile_.solver =
-            this->declare_parameter<std::string>(
-                "attempt_2_ik_solver",
-                "kdl_kinematics_plugin/KDLKinematicsPlugin");
-        third_ik_profile_.solver =
-            this->declare_parameter<std::string>(
-                "attempt_3_ik_solver",
-                "pick_ik/PickIkPlugin");
-        fallback_ik_profile_.solver = third_ik_profile_.solver;
-        this->declare_parameter<std::string>(
-            "primary_ik_solver",
-            primary_ik_profile_.solver);
-        fallback_ik_profile_.solver = this->declare_parameter<std::string>(
-            "fallback_ik_solver",
-            fallback_ik_profile_.solver);
-        primary_ik_profile_.mode =
-            this->declare_parameter<std::string>("attempt_1_ik_mode", "global");
-        second_ik_profile_.mode =
-            this->declare_parameter<std::string>("attempt_2_ik_mode", "global");
-        third_ik_profile_.mode =
-            this->declare_parameter<std::string>("attempt_3_ik_mode", "Speed");
-        fallback_ik_profile_.mode = third_ik_profile_.mode;
-        this->declare_parameter<std::string>("primary_ik_mode", primary_ik_profile_.mode);
-        fallback_ik_profile_.mode =
-            this->declare_parameter<std::string>("fallback_ik_mode", fallback_ik_profile_.mode);
-        primary_ik_profile_.solve_type =
-            this->declare_parameter<std::string>("attempt_1_ik_solve_type", "Speed");
-        second_ik_profile_.solve_type =
-            this->declare_parameter<std::string>("attempt_2_ik_solve_type", "Speed");
-        third_ik_profile_.solve_type =
-            this->declare_parameter<std::string>("attempt_3_ik_solve_type", "Distance");
-        fallback_ik_profile_.solve_type =
-            this->declare_parameter<std::string>("fallback_ik_solve_type", third_ik_profile_.solve_type);
-        primary_ik_profile_.position_only_ik =
-            this->declare_parameter<bool>("attempt_1_ik_position_only", false);
-        second_ik_profile_.position_only_ik =
-            this->declare_parameter<bool>("attempt_2_ik_position_only", false);
-        third_ik_profile_.position_only_ik =
-            this->declare_parameter<bool>("attempt_3_ik_position_only", false);
-        fallback_ik_profile_.position_only_ik =
-            this->declare_parameter<bool>("fallback_ik_position_only", third_ik_profile_.position_only_ik);
-        primary_ik_profile_.rotation_scale =
-            this->declare_parameter<double>("attempt_1_ik_rotation_scale", 0.03);
-        second_ik_profile_.rotation_scale =
-            this->declare_parameter<double>("attempt_2_ik_rotation_scale", 0.03);
-        third_ik_profile_.rotation_scale =
-            this->declare_parameter<double>("attempt_3_ik_rotation_scale", 0.01);
-        fallback_ik_profile_.rotation_scale = third_ik_profile_.rotation_scale;
-        primary_ik_profile_.position_threshold =
-            this->declare_parameter<double>("attempt_1_ik_position_threshold", 0.002);
-        second_ik_profile_.position_threshold =
-            this->declare_parameter<double>("attempt_2_ik_position_threshold", 0.002);
-        third_ik_profile_.position_threshold =
-            this->declare_parameter<double>("attempt_3_ik_position_threshold", 0.002);
-        fallback_ik_profile_.position_threshold = third_ik_profile_.position_threshold;
-        primary_ik_profile_.orientation_threshold =
-            this->declare_parameter<double>("attempt_1_ik_orientation_threshold", 0.30);
-        second_ik_profile_.orientation_threshold =
-            this->declare_parameter<double>("attempt_2_ik_orientation_threshold", 0.30);
-        third_ik_profile_.orientation_threshold =
-            this->declare_parameter<double>("attempt_3_ik_orientation_threshold", 0.30);
-        fallback_ik_profile_.orientation_threshold = third_ik_profile_.orientation_threshold;
-        primary_ik_profile_.goal_position_tolerance =
-            this->declare_parameter<double>("attempt_1_goal_position_tolerance", 0.003);
-        second_ik_profile_.goal_position_tolerance =
-            this->declare_parameter<double>("attempt_2_goal_position_tolerance", 0.003);
-        third_ik_profile_.goal_position_tolerance =
-            this->declare_parameter<double>("attempt_3_goal_position_tolerance", 0.003);
-        fallback_ik_profile_.goal_position_tolerance = third_ik_profile_.goal_position_tolerance;
-        primary_ik_profile_.goal_orientation_tolerance =
-            this->declare_parameter<double>("attempt_1_goal_orientation_tolerance", 0.20);
-        second_ik_profile_.goal_orientation_tolerance =
-            this->declare_parameter<double>("attempt_2_goal_orientation_tolerance", 0.20);
-        third_ik_profile_.goal_orientation_tolerance =
-            this->declare_parameter<double>("attempt_3_goal_orientation_tolerance", 0.20);
-        fallback_ik_profile_.goal_orientation_tolerance =
-            third_ik_profile_.goal_orientation_tolerance;
-        primary_ik_profile_.minimal_displacement_weight =
-            this->declare_parameter<double>(
-                "attempt_1_ik_minimal_displacement_weight",
-                0.02);
-        second_ik_profile_.minimal_displacement_weight =
-            this->declare_parameter<double>(
-                "attempt_2_ik_minimal_displacement_weight",
-                0.02);
-        third_ik_profile_.minimal_displacement_weight =
-            this->declare_parameter<double>(
-                "attempt_3_ik_minimal_displacement_weight",
-                0.20);
-        fallback_ik_profile_.minimal_displacement_weight =
-            third_ik_profile_.minimal_displacement_weight;
-        primary_ik_profile_.gd_step_size =
-            this->declare_parameter<double>("attempt_1_ik_gd_step_size", 0.0008);
-        second_ik_profile_.gd_step_size =
-            this->declare_parameter<double>("attempt_2_ik_gd_step_size", 0.0008);
-        third_ik_profile_.gd_step_size =
-            this->declare_parameter<double>("attempt_3_ik_gd_step_size", 0.0015);
-        fallback_ik_profile_.gd_step_size = third_ik_profile_.gd_step_size;
-        primary_ik_profile_.timeout =
-            this->declare_parameter<double>("attempt_1_ik_timeout", 0.2);
-        second_ik_profile_.timeout =
-            this->declare_parameter<double>("attempt_2_ik_timeout", 0.4);
-        third_ik_profile_.timeout =
-            this->declare_parameter<double>("attempt_3_ik_timeout", 0.5);
-        fallback_ik_profile_.timeout = third_ik_profile_.timeout;
         skip_failed_pick_after_retries_ =
             this->declare_parameter<bool>("skip_failed_pick_after_retries", true);
-
 
         action_server_ =
             rclcpp_action::create_server<PickTag>(
@@ -652,7 +318,6 @@ private:
     }
 
     rclcpp_action::Server<PickTag>::SharedPtr action_server_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_publisher_;
     double max_pose_error_m_{0.025};
 
     // Prateleira (2026-08-12). `shelf_table_poses_` e o GATILHO: se o
@@ -663,7 +328,6 @@ private:
     std::vector<std::string> shelf_fase1_baixa_ws_;   ///< estacoes com a fase 1 baixa
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr recuo_pick_shelf_client_;
     std::string shelf_ik_reference_frame_;
-    int force_table_ik_strategy_{0};
     std::vector<double> table_down_tilt_ladder_deg_;
     // Fila de alcance (2026-08-28) — parametros.
     bool unreachable_bailout_enabled_{true};
@@ -690,70 +354,9 @@ private:
     /// Juntas da pre-pega (acima do bloco) da pegada "bottom" do ciclo atual;
     /// vazio = sem pre-pega (retorno vai direto a fase 1).
     std::optional<std::array<double, 5>> shelf_lift_q_;
-    bool speech_enabled_{false};
     // 2026-11-23: falas ditas uma vez por goal (zeradas antes das tentativas).
-    bool falou_procurando_{false};
-    bool falou_identificou_{false};
     int grasp_retry_attempts_{2};
-    bool switch_ik_after_failed_grasp_{true};
-    struct IkProfile
-    {
-        std::string solver{"pick_ik/PickIkPlugin"};
-        std::string mode{"global"};
-        std::string solve_type{"Speed"};
-        bool position_only_ik{false};
-        double rotation_scale{0.03};
-        double position_threshold{0.002};
-        double orientation_threshold{0.30};
-        double goal_position_tolerance{0.003};
-        double goal_orientation_tolerance{0.20};
-        double minimal_displacement_weight{0.02};
-        double gd_step_size{0.0008};
-        double timeout{0.2};
-    };
-    IkProfile primary_ik_profile_;
-    IkProfile second_ik_profile_{
-        "kdl_kinematics_plugin/KDLKinematicsPlugin",
-        "global",
-        "Speed",
-        false,
-        0.03,
-        0.002,
-        0.30,
-        0.003,
-        0.20,
-        0.02,
-        0.0008,
-        0.4};
-    IkProfile third_ik_profile_{
-        "pick_ik/PickIkPlugin",
-        "Speed",
-        "Distance",
-        false,
-        0.01,
-        0.010,
-        0.20,
-        0.010,
-        0.80,
-        0.20,
-        0.0015,
-        0.5};
-    IkProfile fallback_ik_profile_{
-        "pick_ik/PickIkPlugin",
-        "Speed",
-        "Distance",
-        false,
-        0.01,
-        0.010,
-        0.90,
-        0.010,
-        0.80,
-        0.20,
-        0.0015,
-        0.5};
     bool skip_failed_pick_after_retries_{true};
-    double active_goal_position_tolerance_{0.003};
-    double active_goal_orientation_tolerance_{0.20};
     std::string container_state_file_;
     std::unique_ptr<manip_task_execution::ContainerStateStore> container_state_store_;
     std::unique_ptr<manip_task_execution::ManipulatorExecutionLock> execution_lock_;
@@ -813,133 +416,7 @@ private:
         return cancel_requested_.load();
     }
 
-    static std::string spokenTagName(std::string tag_frame)
-    {
-        constexpr char prefix[] = "tag_";
-        if (tag_frame.rfind(prefix, 0) == 0) {
-            tag_frame.erase(0, sizeof(prefix) - 1);
-        }
-        for (char & character : tag_frame) {
-            if (character == '_') {
-                character = ' ';
-            }
-        }
-        return tag_frame;
-    }
 
-    void speak(const std::string & text)
-    {
-        if (!speech_enabled_ || text.empty()) {
-            return;
-        }
-
-        std_msgs::msg::String message;
-        message.data = text;
-        speech_publisher_->publish(message);
-        RCLCPP_INFO(this->get_logger(), "[SPEECH] %s", text.c_str());
-    }
-
-
-    void applyIkProfile(const IkProfile & profile, const std::string & profile_name)
-    {
-        // Auditoria 2026-08-07, item 2.7: a "troca de solver" entre tentativas
-        // era PLACEBO — o plugin de IK e cacheado no carregamento e o
-        // parametro kinematics_solver setado aqui nunca chega ao move_group
-        // (e o mode="Speed" do attempt_3 era invalido e ignorado em silencio).
-        // Ficou so o que AGE de verdade por tentativa: os parametros numericos
-        // dinamicos do pick_ik (valem no fallback local de IK aproximada) e as
-        // goal tolerances do MotionPlanRequest.
-        bool params_ok = true;
-        const auto set_ik_params =
-            [this, &profile, &params_ok](const std::string & prefix)
-            {
-                for (const auto & p : {
-                        rclcpp::Parameter(
-                            prefix + ".rotation_scale", profile.rotation_scale),
-                        rclcpp::Parameter(
-                            prefix + ".position_threshold",
-                            profile.position_threshold),
-                        rclcpp::Parameter(
-                            prefix + ".orientation_threshold",
-                            profile.orientation_threshold),
-                        rclcpp::Parameter(
-                            prefix + ".minimal_displacement_weight",
-                            profile.minimal_displacement_weight),
-                        rclcpp::Parameter(
-                            prefix + ".gd_step_size", profile.gd_step_size)})
-                {
-                    if (!this->set_parameter(p).successful) {
-                        params_ok = false;
-                    }
-                }
-            };
-
-        set_ik_params("robot_description_kinematics.arm");
-        set_ik_params("arm");
-        if (!params_ok) {
-            RCLCPP_WARN(
-                this->get_logger(),
-                "applyIkProfile(%s): nem todos os parametros de IK aplicaram.",
-                profile_name.c_str());
-        }
-
-        RCLCPP_WARN(
-            this->get_logger(),
-            "IK profile %s: rotation_scale=%.3f position_threshold=%.3f "
-            "orientation_threshold=%.3f minimal_displacement_weight=%.3f "
-            "gd_step_size=%.4f | goal tol pos=%.3f ori=%.3f",
-            profile_name.c_str(),
-            profile.rotation_scale,
-            profile.position_threshold,
-            profile.orientation_threshold,
-            profile.minimal_displacement_weight,
-            profile.gd_step_size,
-            profile.goal_position_tolerance,
-            profile.goal_orientation_tolerance);
-        active_goal_position_tolerance_ = profile.goal_position_tolerance;
-        active_goal_orientation_tolerance_ = profile.goal_orientation_tolerance;
-    }
-
-    const IkProfile & ikProfileForAttempt(int attempt) const
-    {
-        if (attempt <= 1) {
-            return primary_ik_profile_;
-        }
-        if (attempt == 2) {
-            return second_ik_profile_;
-        }
-        return third_ik_profile_;
-    }
-
-    std::string ikProfileNameForAttempt(int attempt) const
-    {
-        return "attempt_" + std::to_string(attempt);
-    }
-
-    // 2026-08-17 — ladder de IK da MESA COMUM (pedido do operador): tentativas
-    // 1 e 2 = IK custom com a ferramenta para BAIXO (j5 alinhado ao yaw da
-    // tag; desde 2026-08-24 com escada de inclinacao 0/15/30 graus dentro da
-    // mesma tentativa — ver table_down_tilt_ladder_deg), tentativa 3+ =
-    // caminho antigo do MoveIt/pick_ik, que ja funciona, como ultimo recurso.
-    // 2026-08-28: a pega pela FRENTE (antiga tentativa 2, ferramenta a 90
-    // graus, j5 fixo) foi REMOVIDA a pedido do operador — so topo 0 e
-    // inclinadas 15/30. A tentativa 2 repete a escada por cima com uma
-    // leitura NOVA da tag (a TF e ao vivo).
-    enum class TableIkStrategy
-    {
-        kCustomDown,
-        kMoveItPose,
-    };
-
-    TableIkStrategy tableStrategyForAttempt(int attempt) const
-    {
-        const int effective =
-            force_table_ik_strategy_ > 0 ? force_table_ik_strategy_ : attempt;
-        if (effective <= 2) {
-            return TableIkStrategy::kCustomDown;
-        }
-        return TableIkStrategy::kMoveItPose;
-    }
 
     /// Escada de inclinacao da mesa comum em radianos: 0 (vertical estrita)
     /// e depois cada valor valido de table_down_tilt_ladder_deg. E a mesma
@@ -964,11 +441,8 @@ private:
         arm->setMaxAccelerationScalingFactor(1.0);
     }
 
-    std::shared_ptr<MoveGroupInterface> createArmInterface(bool fallback_profile)
+    std::shared_ptr<MoveGroupInterface> createArmInterface()
     {
-        applyIkProfile(
-            fallback_profile ? fallback_ik_profile_ : primary_ik_profile_,
-            fallback_profile ? "fallback" : "primary");
         auto arm = motion_->interfaceFor("arm");
         if (arm) {
             configureArmInterface(arm);
@@ -1318,7 +792,6 @@ private:
                 target_position.x, target_position.y, target_position.z,
                 achieved.pose.position.x, achieved.pose.position.y,
                 achieved.pose.position.z);
-            speak("!Falha: o braco nao chegou na pose de pega");
             return false;
         }
 
@@ -1861,7 +1334,6 @@ private:
                     "(limite %.0f cm) - nao deso; tentativa falha como tag perdida.",
                     cycle_name.c_str(), tag_frame.c_str(), quando, d.x() * 100.0, d.y() * 100.0,
                     d.z() * 100.0, limite_m * 100.0);
-                speak("!A leitura da tag pulou, nao vou descer");
                 return false;
             };
         std::optional<Eigen::Vector3d> alvo_de_longe;
@@ -1961,7 +1433,6 @@ private:
         outcome = solve_ladder(q, tag_yaw, tilt_used, target_seen);
 
         if (outcome == CustomIkOutcome::kNoTransform) {
-            speak("!Perdi a tag na aproximacao");
             return TableApproachResult::kNoTransform;
         }
         if (alvo_de_longe && target_seen &&
@@ -1986,7 +1457,6 @@ private:
             "orientacao da tag: yaw=%.4f -> q5=%.4f",
             cycle_name.c_str(), tilt_used * 180.0 / M_PI, tag_yaw, q[4]);
 
-        speak("~O braco alcanca a tag " + spokenTagName(tag_frame));
 
         // Fase 1: SO a j1 (pedido do operador 2026-08-28): a base do braco
         // gira ate o azimute da tag com o resto parado.
@@ -2165,7 +1635,6 @@ private:
     /// comportamento e o de sempre: retentavel, escada completa, e os campos
     /// de alcance ficam so como diagnostico no result.
     void handleTableUnreachable(
-        const std::string & tag_frame,
         const std::string & cycle_name,
         const std::shared_ptr<GoalHandlePickTag> & goal_handle,
         bool & retryable_failure)
@@ -2178,7 +1647,6 @@ private:
             // trata como a falha de IK de antes.
             retryable_failure = true;
             last_pick_failure_reason_ = "ik_custom_ou_execucao_falhou";
-            speak("!Falha: o braco nao alcanca a tag " + spokenTagName(tag_frame));
             return;
         }
         const Eigen::Vector3d target = *last_unreachable_target_;
@@ -2193,7 +1661,6 @@ private:
             last_failure_unreachable_ = final_attempt;
             retryable_failure = true;
             last_pick_failure_reason_ = "ik_custom_ou_execucao_falhou";
-            speak("!Falha: o braco nao alcanca a tag " + spokenTagName(tag_frame));
             RCLCPP_WARN(
                 this->get_logger(),
                 "[%s] mesa: alvo VISTO em [%.3f %.3f %.3f] (%s) sem IK em "
@@ -2228,7 +1695,6 @@ private:
                 cycle_name.c_str(), target.x(), target.y(), target.z());
             retryable_failure = true;
             last_pick_failure_reason_ = "ik_custom_ou_execucao_falhou";
-            speak("!Falha: o braco nao alcanca a tag " + spokenTagName(tag_frame));
             return;
         }
 
@@ -2250,155 +1716,6 @@ private:
             (shift.shift_m > 0.0 ? "esquerda" : "direita"),
             shift.shifted_target.x(), shift.shifted_target.y(),
             shift.shifted_target.z(), shift.tilt_rad * 180.0 / M_PI);
-    }
-
-    bool moveToTarget(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const geometry_msgs::msg::TransformStamped & tf,
-        const std::string & eef_link,
-        const std::string & label,
-        bool use_orientation_constraint,
-        bool enforce_pitch_pi,
-        const std::string & ik_success_speech = "",
-        const std::string & ik_failure_speech = "")
-    {
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        // Guarda de estado (auditoria 2026-08-07, item 2.8c): getCurrentPose
-        // abaixo devolve IDENTIDADE em silencio sem estado atual — melhor
-        // falhar explicito aqui do que planejar para um alvo corrompido.
-        if (!motion_->armStateAvailable(arm)) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "Sem estado atual do braco em moveToTarget (" << label
-                    << ") — abortando a tentativa.");
-            return false;
-        }
-
-        arm->setStartStateToCurrentState();
-        arm->setEndEffectorLink(eef_link);
-
-        const double x = tf.transform.translation.x;
-        const double y = tf.transform.translation.y;
-        const double z = tf.transform.translation.z;
-
-        // Yaw RADIAL: azimute do EIXO DA JUNTA 1 (x=+0.217 m do base_footprint,
-        // manip_mount_xyz do robot.urdf.xacro) ate o alvo. E o yaw natural
-        // deste braco de 5 juntas com pegada top-down (a junta 5 gira a garra
-        // livre em torno do eixo vertical). Decisao do operador 2026-08-07:
-        // a orientacao da TAG (ruidosa em 480p/USB2 e fonte de "unable to
-        // sample goal states") NAO entra na pose de grasp em NENHUM caminho.
-        constexpr double kJoint1AxisX = 0.217;
-        const double yaw_radial = std::atan2(y, x - kJoint1AxisX);
-
-        geometry_msgs::msg::Pose target_pose;
-        target_pose.position.x = x;
-        target_pose.position.y = y;
-        target_pose.position.z = z;
-
-        if (use_orientation_constraint) {
-            tf2::Quaternion desired_q;
-            if (enforce_pitch_pi) {
-                desired_q.setRPY(0.0, M_PI, yaw_radial);
-            } else {
-                const auto current_pose = arm->getCurrentPose(eef_link).pose;
-                tf2::Quaternion current_q;
-                tf2::fromMsg(current_pose.orientation, current_q);
-                double current_roll = 0.0;
-                double current_pitch = 0.0;
-                double current_yaw = 0.0;
-                tf2::Matrix3x3(current_q).getRPY(
-                    current_roll,
-                    current_pitch,
-                    current_yaw);
-                (void)current_yaw;
-                // Item 2.8b: aqui tambem o yaw vem do radial, nunca da tag.
-                desired_q.setRPY(current_roll, 0.0, yaw_radial);
-            }
-            desired_q.normalize();
-            target_pose.orientation = tf2::toMsg(desired_q);
-        } else {
-            target_pose.orientation = arm->getCurrentPose(eef_link).pose.orientation;
-        }
-
-        MoveGroupInterface::Plan plan;
-
-        arm->setGoalPositionTolerance(active_goal_position_tolerance_);
-        arm->setGoalOrientationTolerance(
-            use_orientation_constraint ? active_goal_orientation_tolerance_ : M_PI);
-
-        arm->clearPoseTargets();
-        arm->setPoseTarget(target_pose, eef_link);
-
-        bool success = motion_->plan(arm, plan, label + " setPoseTarget");
-        bool used_approximate_ik = false;
-
-        if (!success) {
-            RCLCPP_WARN_STREAM(
-                this->get_logger(),
-                "Plan falhou com setPoseTarget em " << label
-                                                                                         << ". Tentando IK aproximada.");
-
-            // Guarda anti-travamento (2026-08-07): a IK aproximada precisa do
-            // estado atual; sem ele o fluxo ficava pendurado INDEFINIDAMENTE
-            // (visto: 6 min mudo apos "Failed to fetch current robot state").
-            // Sem estado em 2 s -> falha limpa e o ladder de retry/skip segue.
-            if (!motion_->armStateAvailable(arm)) {
-                RCLCPP_ERROR_STREAM(
-                    this->get_logger(),
-                    "Sem estado atual do braco para IK aproximada em " << label
-                        << " — abortando a tentativa.");
-                speak(ik_failure_speech);
-                return false;
-            }
-
-            arm->clearPoseTargets();
-            arm->setApproximateJointValueTarget(target_pose, eef_link);
-
-            success = motion_->plan(arm, plan, label + " IK aproximada");
-            used_approximate_ik = true;
-        }
-
-        if (!success) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "Planning failed: " << label);
-            speak(ik_failure_speech);
-            return false;
-        }
-
-        speak(ik_success_speech);
-
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        const bool exec_ok = motion_->execute(arm, plan, label);
-
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        if (!exec_ok) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "Execution failed: " << label);
-            return false;
-        }
-
-        // 2026-08-10 — VERIFICACAO DE CHEGADA (bug observado no robo: "so
-        // fechou a garra, nao se aproximou do bloco"). Quando setPoseTarget
-        // falha, o fallback setApproximateJointValueTarget devolve a solucao
-        // alcancavel MAIS PROXIMA — que pode estar a dezenas de cm do alvo.
-        // O codigo executava isso, retornava true, e o ciclo fechava a garra
-        // NO VAZIO. Agora conferimos ONDE a ponta parou; longe demais = falha
-        // retentavel, nao pega fantasma. Tambem cobre erro de rastreio do
-        // controlador (tolerancia de 0.10 rad por junta vira cm na ponta).
-        return verifyTcpArrival(
-            arm, eef_link, target_pose.position, label,
-            used_approximate_ik ? " [via IK APROXIMADA]" : "");
     }
 
     // createApproachTask/executeTask REMOVIDOS (auditoria 2026-08-07, item
@@ -2472,7 +1789,6 @@ private:
         }
 
         publishStage(goal_handle, "going_container");
-        speak("~Levando o bloco para o " + container_pose);
         arm->setStartStateToCurrentState();
         arm->setNamedTarget(container_pose);
         if (!motion_->planAndExecute(arm, cycle_name + " " + container_pose)) {
@@ -2508,7 +1824,6 @@ private:
         TransferOutcome transfer = transferGraspedObjectToContainer(
             arm, gripper, container_pose, cycle_name, goal_handle, is_shelf);
         if (transfer == TransferOutcome::kFailHolding) {
-            speak("Transporte falhou com o bloco na garra, tentando de novo");
             transfer = transferGraspedObjectToContainer(
                 arm, gripper, container_pose,
                 cycle_name + " transfer_retry", goal_handle, is_shelf);
@@ -2517,7 +1832,6 @@ private:
             // Item 2.2b: NUNCA vira skip — o gripper_open do proximo goal
             // derrubaria o bloco no chassi. Aborta o goal com causa explicita.
             object_still_grasped = true;
-            speak("!Falha: o bloco continua preso na garra");
             last_pick_failure_reason_ = "object_still_grasped";
             return false;
         }
@@ -2549,7 +1863,6 @@ private:
                 std::chrono::milliseconds(900),
                 std::chrono::milliseconds(100),
                 cycle_name + " camera_xy_alignment")) {
-            speak("Nao vi a tag para alinhar a camera");
             return false;
         }
 
@@ -2577,14 +1890,12 @@ private:
             while (delta > M_PI) {delta -= 2.0 * M_PI;}
             while (delta < -M_PI) {delta += 2.0 * M_PI;}
             if (std::abs(delta) < 0.03) {
-                speak("~Camera ja alinhada");
                 return true;
             }
             delta = std::max(-j1_point_max_abs_rad_, std::min(j1_point_max_abs_rad_, delta));
             joints[0] += delta;
             arm->setStartStateToCurrentState();
             if (!arm->setJointValueTarget(joints) || !motion_->planAndExecute(arm, cycle_name + " align j1")) {
-                speak("Nao consegui alinhar a camera");
                 return false;
             }
             RCLCPP_INFO(
@@ -2609,7 +1920,6 @@ private:
         }
 
         if (target.empty()) {
-            speak("~Camera ja alinhada");
             return true;
         }
 
@@ -2617,7 +1927,6 @@ private:
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget(target);
         if (!motion_->planAndExecute(arm, cycle_name + " " + target)) {
-            speak("Nao consegui alinhar a camera");
             return false;
         }
 
@@ -2635,7 +1944,6 @@ private:
         const std::string & container_pose,
         const std::string & cycle_name,
         const std::shared_ptr<GoalHandlePickTag> & goal_handle,
-        int attempt,
         bool is_shelf,
         bool & retryable_failure,
         bool & object_still_grasped)
@@ -2647,12 +1955,6 @@ private:
         // (transfer com bloco na garra) NAO seta o flag.
         retryable_failure = false;
         publishStage(goal_handle, "detecting_tag");
-        // 2026-11-23 (pedido do operador: falas repetidas): uma vez por goal,
-        // nao a cada tentativa.
-        if (!falou_procurando_) {
-            falou_procurando_ = true;
-            speak("~Procurando a tag " + spokenTagName(tag_frame));
-        }
         tags_->waitForCameraStream(cycle_name);
 
         geometry_msgs::msg::TransformStamped tag_tf;
@@ -2668,18 +1970,10 @@ private:
                  lookPosesForTag(arm, tag_frame, tag_tf, cycle_name, goal_handle)))
         {
             retryable_failure = true;
-            speak("!Nao encontrei a tag " + spokenTagName(tag_frame));
             last_pick_failure_reason_ = "tag_nao_encontrada";
             return false;
         }
 
-        // 2026-11-23 (pedido do operador): antes de pegar, anunciar o cubo
-        // identificado (substitui o "Vi a tag X"). Alta para nao ser
-        // descartada; uma vez por goal para nao repetir nas tentativas.
-        if (!falou_identificou_) {
-            falou_identificou_ = true;
-            speak("!Identifiquei o cubo " + spokenTagName(tag_frame));
-        }
         // Pedido do operador 2026-08-15: na PRATELEIRA nao ha pre-aproximacao
         // — o alinhamento XY da camera foi pensado para a vista de cima da
         // mesa; em frente a estante ele so move o braco a toa perto da
@@ -2692,7 +1986,6 @@ private:
                     goal_handle,
                     cycle_name + " pre_approach_xy")) {
                 retryable_failure = true;
-                speak("!Falha: nao alinhei a camera com a tag");
                 last_pick_failure_reason_ = "align_camera_falhou";
                 return false;
             }
@@ -2710,7 +2003,6 @@ private:
                 std::chrono::milliseconds(100),
                 cycle_name + " final_approach")) {
             retryable_failure = true;
-            speak("!Perdi a tag na aproximacao");
             last_pick_failure_reason_ = "tag_perdida_na_aproximacao";
             return false;
         }
@@ -2744,7 +2036,6 @@ private:
                         "a base antes de pegar (sugestao %+.2f m).",
                         cycle_name.c_str(), x * 1000.0, shelf_ik_reference_frame_.c_str(),
                         shelf_align_max_lateral_m_ * 1000.0, -x);
-                    speak("~Tag da prateleira de lado, vou alinhar o robo");
                     return false;
                 }
             } catch (const tf2::TransformException & ex) {
@@ -2758,32 +2049,13 @@ private:
         if (is_shelf) {
             if (!approachShelfTarget(arm, tag_frame, cycle_name, goal_handle, shelf_q)) {
                 retryable_failure = true;
-                speak("!Falha: nao alcancei a tag na prateleira");
                 last_pick_failure_reason_ = "shelf_ik_ou_execucao_falhou";
                 arm->setMaxVelocityScalingFactor(1.0);
                 arm->setMaxAccelerationScalingFactor(1.0);
                 return false;
             }
         } else {
-            const TableIkStrategy strategy = tableStrategyForAttempt(attempt);
-            if (strategy == TableIkStrategy::kMoveItPose) {
-                // Degrau 3+: caminho antigo do MoveIt/pick_ik, identico ao
-                // attempt 3 historico (enforce_pitch_pi era attempt < 3).
-                publishStage(goal_handle, "final_approach");
-                if (!moveToTarget(
-                        arm,
-                        tag_tf,
-                        "tcp",
-                        cycle_name + " tcp final",
-                        true,
-                        false,
-                        "Encontrei uma solução de I K para a tag " + spokenTagName(tag_frame),
-                        "Falha: sem solução de I K para a tag " + spokenTagName(tag_frame))) {
-                    retryable_failure = true;
-                    last_pick_failure_reason_ = "ik_ou_execucao_falhou";
-                    return false;
-                }
-            } else {
+            {
                 // Degraus 1-2: IK custom por cima. 2026-08-28: o desfecho
                 // distingue "alvo visto sem IK" (fila de alcance) das
                 // falhas retentaveis de sempre.
@@ -2803,8 +2075,7 @@ private:
                             last_pick_failure_reason_ = "execucao_custom_falhou";
                             break;
                         case TableApproachResult::kUnreachable:
-                            handleTableUnreachable(
-                                tag_frame, cycle_name, goal_handle, retryable_failure);
+                            handleTableUnreachable(cycle_name, goal_handle, retryable_failure);
                             break;
                         case TableApproachResult::kOk:
                             break;
@@ -2835,7 +2106,6 @@ private:
                     this->get_logger(),
                     "Cannot verify grasp: gripper effort telemetry is unavailable");
                 retryable_failure = true;
-                speak("!Falha: sem leitura de forca da garra");
             last_pick_failure_reason_ = "sem_telemetria_garra";
                 leave_shelf_if_needed();
                 return false;
@@ -2847,7 +2117,6 @@ private:
         gripper->setNamedTarget("gripper_close");
         if (!motion_->planAndExecute(gripper, cycle_name + " close gripper")) {
             retryable_failure = true;
-            speak("!Falha: a garra nao fechou");
             last_pick_failure_reason_ = "garra_nao_fechou";
             // Verificacao adversarial 2026-08-10: o close falha por tolerancia
             // JUSTAMENTE quando o bloco esta entre os dedos — reabrir antes do
@@ -2862,10 +2131,8 @@ private:
 
         if (effort_->enabled()) {
             publishStage(goal_handle, "verifying_grasp");
-            speak("~Conferindo o bloco pela garra");
             if (!effort_->verifyGrasp(*effort_before_close, cycle_name)) {
                 retryable_failure = true;
-                speak("!Falha: a garra nao pegou o bloco");
             last_pick_failure_reason_ = "garra_vazia";
                 RCLCPP_WARN(
                     this->get_logger(),
@@ -2879,7 +2146,6 @@ private:
                 leave_shelf_if_needed();
                 return false;
             }
-            speak("!Bloco na garra");
         }
 
         // 2026-10-19: pega CONFIRMADA — o bloco saiu da mesa, entao o
@@ -2927,7 +2193,6 @@ private:
             // abriria a garra em cima da prateleira) nem skip.
             object_still_grasped = true;
             retryable_failure = false;
-            speak("!Falha: nao sai da prateleira com o bloco");
             last_pick_failure_reason_ = "shelf_retorno_falhou";
             return false;
         }
@@ -3011,7 +2276,7 @@ private:
             return;
         }
 
-        auto arm = createArmInterface(false);
+        auto arm = createArmInterface();
         auto gripper = motion_->interfaceFor("gripper");
         if (!arm || !gripper) {
             finish_failure(
@@ -3130,8 +2395,6 @@ private:
         // trocar para a pose inicial gravada (fallback_frame) se a tag sumir.
         std::string frame_to_pick = goal->tag_frame;
         bool fallback_used = false;
-        falou_procurando_ = false;
-        falou_identificou_ = false;
         for (int attempt = 1; attempt <= max_pick_attempts; ++attempt) {
             attempts_done = attempt;
             const std::string cycle_name =
@@ -3139,18 +2402,7 @@ private:
                 "ACTION_CYCLE" :
                 "ACTION_CYCLE_ATTEMPT_" + std::to_string(attempt);
 
-            // Item 2.6c: REUTILIZA o MGI entre tentativas — a recriacao nao
-            // trocava solver (placebo do 2.7) e custava 1-2s + monitor frio.
-            // So os parametros dinamicos do perfil mudam por tentativa.
-            applyIkProfile(
-                ikProfileForAttempt(attempt), ikProfileNameForAttempt(attempt));
             motion_->setActive(arm, gripper);
-
-            // 2026-11-23: a 1a tentativa nao e' anunciada (a primeira fala do
-            // pick passa a ser "Identifiquei o cubo X").
-            if (max_pick_attempts > 1 && attempt > 1) {
-                speak("~Tentativa numero " + std::to_string(attempt));
-            }
 
             cycle_success = runPickCycle(
                 arm,
@@ -3159,7 +2411,6 @@ private:
                 container_pose,
                 cycle_name,
                 goal_handle,
-                attempt,
                 is_shelf,
                 retryable_failure,
                 object_still_grasped);
@@ -3191,7 +2442,6 @@ private:
                     this->get_logger(),
                     "PICK de %s: tag nao vista — usando a POSE INICIAL gravada (%s) nas proximas tentativas.",
                     goal->tag_frame.c_str(), frame_to_pick.c_str());
-                speak("Nao vejo a tag, vou pela posicao guardada");
             }
 
             if (!retryable_failure || attempt >= max_pick_attempts) {
@@ -3220,14 +2470,6 @@ private:
                 // da tag (2026-08-28: nao ha mais pega frontal), sem mexer
                 // nas tolerancias; a frase antiga so vale entrando no degrau
                 // MoveIt (3+). Shelf mantem a frase historica.
-                if (!is_shelf &&
-                    tableStrategyForAttempt(attempt + 1) !=
-                        TableIkStrategy::kMoveItPose)
-                {
-                    speak("Vou ler a tag de novo e tentar por cima");
-                } else {
-                    speak("Vou relaxar as tolerancias e tentar de novo");
-                }
             }
 
             publishStage(goal_handle, "retrying_grasp");
@@ -3384,7 +2626,6 @@ private:
 
         if (result->success) {
             publishStage(goal_handle, "done");
-            speak("!Peguei o bloco");
             execution_guard.release();
             goal_handle->succeed(result);
         } else if (unreachable_bailout) {
@@ -3400,9 +2641,6 @@ private:
             result->message =
                 "Pick pulado: alvo visto mas fora de alcance (sugestao base " +
                 std::string(shift_txt) + " m)";
-            speak(
-                std::string("O bloco está fora do meu alcance") +
-                (last_suggested_shift_m_ != 0.0 ? ", vou precisar me mover" : ""));
             execution_guard.release();
             goal_handle->succeed(result);
         } else if (!cycle_success && skip_failed_pick_after_retries_) {
@@ -3412,16 +2650,10 @@ private:
             result->fail_reason = last_pick_failure_reason_;
             result->message = "Pick pulado apos esgotar as tentativas (" +
                 last_pick_failure_reason_ + ")";
-            // 2026-11-26: sem tag o "!Nao encontrei a tag X" ja' foi dito; "vou
-            // para o proximo" seria falso quando quem chamou mexe a base e repete.
-            if (last_pick_failure_reason_ != "tag_nao_encontrada") {
-                speak("!Nao peguei o bloco, vou para o proximo");
-            }
             execution_guard.release();
             goal_handle->succeed(result);
         } else {
             result->fail_reason = last_pick_failure_reason_;
-            speak("!Nao peguei o bloco");
             finish_failure(result->message);
         }
     }

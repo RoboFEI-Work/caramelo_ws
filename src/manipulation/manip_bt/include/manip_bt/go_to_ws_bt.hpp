@@ -115,7 +115,6 @@ private:
   BT::NodeStatus failAtDock(const std::string & reason);
   BT::NodeStatus finishSuccess(bool docked);
   BT::NodeStatus fail(const std::string & reason);
-  void speak(const std::string & text);
   void logStageSummary(const std::string & verdict);
   void markStage(const std::string & name);
   double nowSeconds() const;
@@ -127,7 +126,6 @@ private:
   std::string stringParamOr(const std::string & key, const std::string & fallback) const;
 
   std::shared_ptr<rclcpp::Node> node_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   // 2026-11-11: ultima pose do AMCL, so' para medir a distancia ate a staging
   // destino e escolher a BT curta (perna < staging_short_dist).

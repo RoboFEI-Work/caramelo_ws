@@ -173,7 +173,7 @@ GUI / painel ──action /caramelo/run_mission──▶ mission_server ──im
 |---|---|---|---|---|
 | `/caramelo/run_mission` | action `caramelo_msgs/RunMission` | cliente | cliente | `mission_server` |
 | `/caramelo/mission/status` | `caramelo_msgs/MissionStatus` (transient_local, 64) | assina | assina | `mission_server` |
-| `/manip/speech_status` | `std_msgs/String` (latched) | assina | assina | `manip_audio/speech_node` |
+| `/manip/speech_status` | `std_msgs/String` (latched) | assina | assina | `manip_audio/speech_node` (removido em 2026-12-02: ninguem publica mais) |
 | `/manip/vision_debug/image` | `sensor_msgs/Image` | Sensores | câmera sob demanda | `manip_bringup/vision_debug_node` |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | assina | assina | `caramelo_diagnostics/health_monitor` |
 | `navigate_to_pose`, `follow_waypoints` | nav2 actions | cliente | cliente (meta) | Nav2 |

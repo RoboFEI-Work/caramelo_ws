@@ -27,7 +27,7 @@ ros2 launch caramelo_bringup robot_manipulation.launch.py map_name:=arena2_520
 ```
 
 Args úteis do launch: `use_nav:=false` (só manipulação), `use_camera:=false`,
-`use_apriltag:=false`, `use_audio:=false`, `use_rviz:=true` (RViz da nav),
+`use_apriltag:=false`, `use_rviz:=true` (RViz da nav),
 `use_rviz_manip:=true` (RViz do MoveIt), `use_commander:=false` (não sobe o
 `commander`, ferramenta de bancada do braço), `use_mock_hardware:=true` (tudo
 simulado no PC, sem robô).
@@ -885,11 +885,6 @@ Parâmetros do `place_action_server`: `slot_memory_enabled` (true) e `slot_memor
 - **Câmera muda com nó no ar** = provavelmente porta USB 2 ("Device USB type:
   2.1" + "Reduced performance" no log). O D455 exige USB 3 (porta azul) — sem
   isso o nó sobe mas NÃO publica imagens.
-- **Voz**: Kokoro (venv `~/caramelo_tts_venv`, `manip_audio/scripts/instalar_kokoro.sh`)
-  → Piper (`~/piper/piper`) → `espeak-ng`, nessa ordem de fallback; `ffplay` toca.
-  NUNCA `apt install piper` (é um app de mouse gamer). Trocar voz/motor/efeito:
-  `kokoro_voice`, `speech_backend`, `voice_effect` no launch. Frases descartadas
-  aparecem no log como `[VOZ] descartada`. [voz_do_robo.md](voz_do_robo.md).
 - **Script Python novo em install(PROGRAMS) precisa de `chmod +x` no src** —
   com `--symlink-install`, sem o bit de execução o launch falha com
   "executable not found on the libexec directory".

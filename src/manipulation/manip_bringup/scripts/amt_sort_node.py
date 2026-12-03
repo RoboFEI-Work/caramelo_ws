@@ -76,8 +76,6 @@ class AmtSort(Node):
         # 2026-11-17 (travou no robo): o pedido seguinte chegava ao place 33 ms depois do
         # fim do anterior, com ele ainda desmontando a interface do MoveIt. Respiro entre ops.
         self.pausa_s = float(dp("pausa_entre_ops_s", 1.0).value)
-        # 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"): sem voz por padrao.
-        self.falar = bool(dp("speech_enabled", False).value)
         self.potes_yaml = os.path.expanduser(
             dp("container_state_file", "~/.config/caramelo/container_states.yaml").value)
         self._g = ReentrantCallbackGroup()
@@ -90,7 +88,6 @@ class AmtSort(Node):
                                  callback_group=self._g, raw=True)
         self.create_subscription(AprilTagDetectionArray, dp("detections_topic", "/detections").value,
                                  self._on_det, 20, callback_group=self._g)
-        self._fala = self.create_publisher(String, "/manip/speech", 10)
         self._olhando = self.create_publisher(Bool, "/manip/observe_active", QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self._pick = ActionClient(self, PickTag, "/pick_tag", callback_group=self._g)
@@ -148,9 +145,8 @@ class AmtSort(Node):
             return []
 
     def _falar(self, texto):
+        # 2026-12-02 (limpeza): a voz saiu do robo; a frase fica so' no log.
         self.get_logger().info(f"[AMT] {texto}")
-        if self.falar:
-            self._fala.publish(String(data=texto))
 
     # ---- chamadas de action com batimento de feedback -------------------------
     def _chamar(self, cliente, goal, gh, etapa, feitos=0, total=0):

@@ -36,9 +36,6 @@ GoToWSBT::GoToWSBT(const std::string & name, const BT::NodeConfiguration & confi
   // Nome RELATIVO de proposito: e assim que o dock_align_node anuncia a action.
   align_.client = rclcpp_action::create_client<AlignToDock>(node_, "align_to_dock");
   nav_.client = rclcpp_action::create_client<NavigateToPose>(node_, "/navigate_to_pose");
-  // Voz: a falha de estacao pode virar SKIP na missao; o operador precisa
-  // OUVIR que a mesa foi pulada, nao so ler o log.
-  speech_pub_ = node_->create_publisher<std_msgs::msg::String>("/manip/speech", 10);
   // Odometria do EKF (mesma fonte do nudge_base): alimenta o detector de
   // parada. Idade pela hora de CHEGADA (relogio da Pi nao e' confiavel —
   // mesma regra do dock_align_node). SensorDataQoS casa com reliable ou
@@ -128,16 +125,6 @@ void GoToWSBT::armDeadline(double seconds)
 bool GoToWSBT::deadlineExpired() const
 {
   return std::chrono::steady_clock::now() > deadline_;
-}
-
-void GoToWSBT::speak(const std::string & text)
-{
-  if (!speech_pub_) {
-    return;
-  }
-  std_msgs::msg::String msg;
-  msg.data = text;
-  speech_pub_->publish(msg);
 }
 
 // Fecha a etapa anterior (tempo gasto) e abre a nova — o resumo da estacao
@@ -294,18 +281,6 @@ BT::NodeStatus GoToWSBT::onStart()
   } else {
     RCLCPP_INFO(logger(), "=== Estacao: %s (%s, mesa %s) ===",
       dock_id_.c_str(), ws_.c_str(), mesa_.c_str());
-  }
-  // 2026-11-12 (pedido do operador): "START <task>" pouco ANTES de a base
-  // andar pela 1a vez (o prologo home ja' passou); 1,5 s para a voz sair.
-  bool start_announced = false;
-  config().blackboard->get("start_announced", start_announced);
-  if (!start_announced) {
-    config().blackboard->set("start_announced", true);
-    std::string task_name;
-    config().blackboard->get("task_name", task_name);
-    speak("!START" + (task_name.empty() ? std::string() : " " + task_name));
-    // 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"):
-    // sem a pausa de 1,5 s que esperava a voz dizer START.
   }
   if (use_docking_) {
     RCLCPP_INFO(logger(),
@@ -511,7 +486,6 @@ bool GoToWSBT::startStagingNavRetry(const std::string & motivo)
   RCLCPP_WARN(logger(), "[%s] %s: espero %.1f s (com %d pedido(s) de "
     "/request_nomotion_update ao AMCL) e mando a staging de novo.",
     dock_id_.c_str(), motivo.c_str(), espera, pedidos);
-  speak("~Nao consegui chegar na estacao, vou tentar de novo");
   nav_.reset();
   const auto agora = std::chrono::steady_clock::now();
   retry_until_ = agora + std::chrono::milliseconds(static_cast<int>(espera * 1000.0));
@@ -639,7 +613,6 @@ BT::NodeStatus GoToWSBT::fail(const std::string & reason)
 {
   RCLCPP_ERROR(logger(), "[%s] %s", dock_id_.c_str(), reason.c_str());
   logStageSummary("FALHA: " + reason);
-  speak("!Nao cheguei na estacao " + dock_id_);
   cancel(undock_);
   cancel(dock_);
   cancel(align_);
@@ -702,7 +675,6 @@ BT::NodeStatus GoToWSBT::onAlignResult(const AlignToDock::Result & result)
       "[%s] POSE FORA DOS LIMITES (%s): undock + nova navegacao ate a staging + "
       "align (re-dock %d restante(s) depois deste).",
       dock_id_.c_str(), verdict.reason.c_str(), gate_retries_left_);
-    speak("Alinhamento ruim na estacao " + dock_id_ + ", vou encostar de novo");
     undock_type_ = mission_config_->dockType(dock_id_);
     setOutput("docked", true);
     setOutput("current_dock_id", dock_id_);
@@ -714,7 +686,6 @@ BT::NodeStatus GoToWSBT::onAlignResult(const AlignToDock::Result & result)
   }
 
   if (gate_strict_) {
-    speak("!Estacao " + dock_id_ + " torta, nao vou manipular");
     return failAtDock(
       "POSE FORA DOS LIMITES apos " + std::to_string(dock_attempts_) +
       " docking(s) (" + verdict.reason + ") — pose_gate_strict=true: nao manipulo aqui.");
@@ -724,7 +695,6 @@ BT::NodeStatus GoToWSBT::onAlignResult(const AlignToDock::Result & result)
     "[%s] apos %d docking(s); pose_gate_strict=false: SIGO para a manipulacao "
     "com a base torta/deslocada — conferir a pose do dock no mapa e o AMCL.",
     dock_id_.c_str(), verdict.reason.c_str(), dock_id_.c_str(), dock_attempts_);
-  speak("Estacao " + dock_id_ + " torta, vou tentar assim mesmo");
   return startStopCheck();
 }
 
@@ -757,7 +727,6 @@ BT::NodeStatus GoToWSBT::onStopCheckTick()
   }
   if (state == StopDetector::State::kNoOdom) {
     if (stop_check_require_odom_) {
-      speak("!Sem odometria na estacao " + dock_id_);
       return failAtDock(
         "sem odometria fresca em '" + odom_topic_ + "' por " +
         fmt("%.1f", stop_check_timeout_s_) + " s (" +
@@ -771,10 +740,6 @@ BT::NodeStatus GoToWSBT::onStopCheckTick()
       dock_id_.c_str(), odom_topic_.c_str(), stop_detector_.samples(), stop_check_timeout_s_);
     return finishSuccess(true);
   }
-  // Ainda em movimento depois do align + timeout: outro publicador na
-  // referencia da base (Nav2/teleop) ou ESC retendo comando — nao e' hora
-  // de abaixar o braco.
-  speak("!A base nao parou na estacao " + dock_id_);
   return failAtDock(
     "base AINDA EM MOVIMENTO " + fmt("%.1f", stop_check_timeout_s_) + " s apos o align "
     "(ultima amostra v=" + fmt("%.3f", stop_detector_.lastLin()) + " m/s, w=" +

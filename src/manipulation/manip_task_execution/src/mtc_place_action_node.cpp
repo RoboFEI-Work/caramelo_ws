@@ -276,14 +276,6 @@ public:
             this->declare_parameter<double>("stack_verify_xy_tolerance_m", 0.012);
         stack_verify_z_tolerance_m_ =
             this->declare_parameter<double>("stack_verify_z_tolerance_m", 0.012);
-        // 2026-11-03 (operador: "empilha, depois verifica, mexe e derruba
-        // tudo"): a leitura de perto do cubo solto erra o z em +13..+41 mm
-        // mesmo com o cubo apoiado na mesa (logs de 10-23 a 11-03) e a
-        // "correcao" nao muda o erro — quase toda soltura caia em re-pega, e
-        // re-pegar em cima da pilha a derrubava. false = so' olha e registra
-        // (memoria com o xy visto e o z esperado); true = re-pega e corrige.
-        stack_verify_correct_ =
-            this->declare_parameter<bool>("stack_verify_correct", false);
         // Alinha as faces do cubo carregado as da base pelo multiplo de 90
         // graus mais proximo do punho atual (false = computeWristForCubeYaw
         // de sempre, menor |q5|).
@@ -406,13 +398,6 @@ public:
             this->declare_parameter<double>("container_search_timeout_sec", 1.5);
         skip_missing_place_tag_ =
             this->declare_parameter<bool>("skip_missing_place_tag", true);
-        // 2026-08-31 (pedido do operador): a verificacao de esforco ao pegar
-        // o cubo NO CONTAINER durante o place ("garra_vazia_no_container",
-        // que ja reprovou pega valida com um dedo so) sai por default.
-        // Religavel por parametro; a checagem da DEVOLUCAO (RETURN-CUBE)
-        // continua sob verify_grasp_effort.
-        verify_container_grasp_ =
-            this->declare_parameter<bool>("place_verify_container_grasp", false);
         // 2026-08-31 (pedido do operador): EMPILHAR com a mesma pre-
         // aproximacao do pick — IK com o frame tcp2 (link5+0,30) como
         // ferramenta, re-deteccao da base dali, e so entao a descida.
@@ -420,14 +405,8 @@ public:
         stack_pre_ik_tcp2_z_ = this->declare_parameter<double>("place_pre_ik_tcp2_z", 0.30);
         container_state_store_ =
             std::make_unique<manip_task_execution::ContainerStateStore>(container_state_file_);
-        declarePlanningDefaults();
 
 
-        // 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"):
-        // sem voz por padrao (speech_enabled:=true volta).
-        speech_enabled_ = this->declare_parameter<bool>("speech_enabled", false);
-        speech_publisher_ =
-            this->create_publisher<std_msgs::msg::String>("/manip/speech", 10);
 
         status_->active(false);
         // Cota (z em manip_base_link) da BORDA do container da mesa de
@@ -479,8 +458,6 @@ public:
             std::vector<std::string>{"Mesa0", "Mesa5", "Mesa10", "Mesa15"});
         this->declare_parameter<std::vector<std::string>>(
             "slot_selection_ws_prefixes", std::vector<std::string>{"WS"});
-        this->declare_parameter<std::vector<std::string>>(
-            "slot_excluded_poses", std::vector<std::string>{});
         // Frames que contam como obstaculo na mesa. Default = a lista de
         // manip_bringup/config/tags_36h11.yaml (o launch repassa a mesma).
         this->declare_parameter<std::vector<std::string>>(
@@ -499,27 +476,12 @@ public:
         this->declare_parameter<double>("slot_min_clearance_m", 0.07);
         // Container 2B: 135 x 160 mm externos com a tag no fundo.
         this->declare_parameter<double>("slot_container_clearance_m", 0.13);
-        this->declare_parameter<double>("slot_margin_cap_m", 0.20);
-        this->declare_parameter<double>("slot_tie_epsilon_m", 0.01);
-        // Chegada no slot nomeado: o controlador aceita 0.30 rad por junta e
-        // o creep sob carga (~0.13 rad em j3) vale ~2,6 cm — 4 cm separa
-        // "chegou" de "parou longe" sem reprovar toda entrega.
-        this->declare_parameter<double>("slot_named_pose_error_m", 0.04);
-        this->declare_parameter<double>("max_pose_error_m", 0.025);
         this->declare_parameter<bool>("slot_memory_enabled", true);
         // TTL da memoria de slots (2026-10-19): 9 s era paliativo para a tag
         // duplicada (memoria + camera do MESMO bloco). Agora a memoria e'
         // deduplicada contra a camera e invalidada no pick/place
         // (removeTableSlotsForTag); o TTL so' protege contra registro orfao.
         this->declare_parameter<double>("slot_memory_ttl_sec", 600.0);
-        this->declare_parameter<bool>("slot_fallback_free_xy_enabled", false);
-        this->declare_parameter<double>("slot_fallback_grid_step_m", 0.02);
-        this->declare_parameter<double>("slot_fallback_wrist_offset_rad", 0.0);
-        this->declare_parameter<bool>("slot_observe_empty_gripper_first", false);
-        // Abaixo desta margem os corpos se sobrepoem (cubo sobre cubo);
-        // -1.0 = nunca recusar (decisao do operador: "coloca no menos ruim").
-        // Para nunca empilhar: -0.025.
-        this->declare_parameter<double>("slot_overlap_refuse_margin_m", -1.0);
         reloadSlotParameters();
         RCLCPP_WARN(
             get_logger(),
@@ -594,9 +556,6 @@ public:
         this->declare_parameter<int>("surface_island_max_cells", 150);
         // Paredes: do goal (wall_sides, via ws_walls do mapa) ou deste default.
         this->declare_parameter<std::string>("surface_wall_sides_default", "");
-        // Deteccao de parede pelo /scan (linha de pontos ao lado da mesa).
-        // OPT-IN ate ser validado na arena: so' ACRESCENTA paredes.
-        this->declare_parameter<bool>("surface_wall_lidar_enabled", false);
         this->declare_parameter<std::string>("surface_scan_topic", "/scan");
         // Aproximacao: escada de inclinacao (0 primeiro), elevacao antes da
         // descida vertical, tolerancia de chegada (xy decide; z afunda ~2,5 cm
@@ -621,8 +580,6 @@ public:
         // (circulo de 2,9 cm) ate o objeto: 6 cm ~ 7 cm entre as faces.
         this->declare_parameter<double>("surface_desired_object_clearance_m", 0.06);
         this->declare_parameter<double>("surface_weight_below_desired", 5.0);
-        // Sem plano (mesa nao vista / sem espaco / no fora do ar): poses fixas.
-        this->declare_parameter<bool>("surface_fallback_legacy_slots", true);
         reloadSurfaceParameters();
         surface_grid_subscription_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
             surface_grid_topic_, rclcpp::QoS(1).transient_local().reliable(),
@@ -667,9 +624,9 @@ public:
             });
         RCLCPP_WARN(
             get_logger(),
-            "[SUPERFICIE] surface_place_enabled=%s (grade em %s; poses %zu; parede LiDAR %s)",
+            "[SUPERFICIE] surface_place_enabled=%s (grade em %s; poses %zu)",
             surface_place_enabled_ ? "true" : "false", surface_grid_topic_.c_str(),
-            surface_observe_poses_.size(), surface_wall_lidar_enabled_ ? "on" : "off");
+            surface_observe_poses_.size());
 
 
         action_server_ =
@@ -708,7 +665,6 @@ private:
         action_server_;
     std::string container_state_file_;
     std::unique_ptr<manip_task_execution::ContainerStateStore> container_state_store_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_publisher_;
     std::vector<std::string> shelf_table_poses_;
     std::string ik_reference_frame_;
 
@@ -716,24 +672,14 @@ private:
     bool slot_selection_enabled_{true};
     std::vector<std::string> slot_table_poses_;
     std::vector<std::string> slot_selection_ws_prefixes_;
-    std::vector<std::string> slot_excluded_poses_;
     std::vector<std::string> slot_obstacle_tag_frames_;
     double slot_observe_dwell_sec_{0.5};
     double slot_observe_max_dz_m_{0.15};
     double slot_observe_min_radial_m_{0.10};
     double slot_min_clearance_m_{0.07};
     double slot_container_clearance_m_{0.13};
-    double slot_margin_cap_m_{0.20};
-    double slot_tie_epsilon_m_{0.01};
-    double slot_named_pose_error_m_{0.04};
-    double max_pose_error_m_{0.025};
     bool slot_memory_enabled_{true};
     double slot_memory_ttl_sec_{600.0};  ///< ver declare_parameter (19/10)
-    bool slot_fallback_free_xy_enabled_{false};
-    double slot_fallback_grid_step_m_{0.02};
-    double slot_fallback_wrist_offset_rad_{0.0};
-    bool slot_observe_empty_gripper_first_{false};
-    double slot_overlap_refuse_margin_m_{-1.0};
 
     /// Obstaculo na mesa (tag vista agora ou slot usado antes), no frame da
     /// base do braco.
@@ -747,15 +693,6 @@ private:
         rclcpp::Time stamp;
     };
 
-    /// Pose nomeada candidata (MesaX / MesaX.N) com a FK do TCP.
-    struct TableSlotCandidate
-    {
-        std::string name;
-        std::array<double, 5> q{};
-        Eigen::Vector3d p{0.0, 0.0, 0.0};
-        bool is_center{false};
-        double margin{0.0};
-    };
 
     /// Onde o bloco foi (ou vai ser) solto — alimenta a memoria de slots.
     struct SlotDecision
@@ -772,7 +709,6 @@ private:
 
     // Estado por goal (zerado em execute()).
     std::optional<rclcpp::Time> pegar_obj_arrival_time_;
-    std::map<std::string, TableObstacle> early_obstacles_;
     std::optional<SlotDecision> last_slot_decision_;
 
     // Empilhamento (2026-08-24), ver placeStackedOnFrame.
@@ -826,21 +762,14 @@ private:
     std::optional<PpAjuste> pp_ajuste_;
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr pp_medir_client_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pp_slot_pub_;
-    /// Teto da correcao xy ao re-soltar um cubo da pilha (stack_verify_correct).
-    static constexpr double kPileCorrectionMaxM = 0.02;
     double ref_drop_clearance_m_{0.005};
     bool stack_verify_after_release_{true};
-    bool stack_verify_correct_{false};
     double stack_verify_xy_tolerance_m_{0.012};
     double stack_verify_z_tolerance_m_{0.012};
     bool stack_align_yaw_{true};
     bool stack_memory_fallback_{true};
     int stack_max_level_{4};
     int precision_verify_timeout_ms_{2500};
-    /// A correcao da pilha (stack_verify_correct) re-soltou o cubo e ele ficou
-    /// na mesa sem confirmacao: se o goal falhar, o container de bordo e'
-    /// marcado vazio.
-    bool cube_left_on_table_{false};
     /// Verificacao pendente apos soltar na pilha/referencia (runPlaceCycle).
     struct PostReleaseCheck
     {
@@ -926,7 +855,6 @@ private:
     double surface_front_lidar_half_width_m_{0.25};
     double surface_front_lidar_max_dev_m_{0.12};
     double surface_front_prior_tolerance_m_{0.06};
-    bool surface_wall_lidar_enabled_{false};
     std::string surface_scan_topic_;
     std::vector<double> surface_tilt_ladder_deg_{15.0, 30.0};
     double surface_pre_lift_m_{0.05};
@@ -942,7 +870,6 @@ private:
     double surface_clearance_cap_m_{0.06};
     double surface_desired_object_clearance_m_{0.06};
     double surface_weight_below_desired_{5.0};
-    bool surface_fallback_legacy_slots_{true};
     std::string surface_front_prior_mode_{"camera_first"};
     std::string surface_grid_color_topic_;
     bool surface_replan_color_enabled_{true};
@@ -989,9 +916,7 @@ private:
         return manip_task_execution::sleepInterruptibly(
             duration, [this]() {return cancellationRequested();});
     }
-    bool speech_enabled_{false};
     bool skip_missing_place_tag_{true};
-    bool verify_container_grasp_{false};
     bool stack_pre_ik_tcp2_{true};
     double stack_pre_ik_tcp2_z_{0.30};
     // Item 2.5: causa da ultima falha (vira fail_reason no result).
@@ -1033,37 +958,6 @@ private:
         return cancel_requested_.load();
     }
 
-    static std::string spokenTargetName(std::string target)
-    {
-        constexpr char tag_prefix[] = "tag_";
-        if (target.rfind(tag_prefix, 0) == 0) {
-            target.erase(0, sizeof(tag_prefix) - 1);
-            target = "tag " + target;
-        } else if (target.rfind("ct_", 0) == 0 && target.size() > 3) {
-            target = "container " + target.substr(3);   // ct_vermelho -> container vermelho
-        } else if (target.rfind("ct", 0) == 0 && target.size() > 2) {
-            target = "container " + target.substr(2);
-        }
-        for (char & character : target) {
-            if (character == '_') {
-                character = ' ';
-            }
-        }
-        return target;
-    }
-
-    void speak(const std::string & text)
-    {
-        if (!speech_enabled_ || text.empty()) {
-            return;
-        }
-
-        std_msgs::msg::String message;
-        message.data = text;
-        speech_publisher_->publish(message);
-        RCLCPP_INFO(this->get_logger(), "[SPEECH] %s", text.c_str());
-    }
-
     void releaseExecutionResources()
     {
         status_->active(false);
@@ -1077,154 +971,6 @@ private:
         execution_lock_->release();
     }
 
-
-    void declarePlanningDefaults()
-    {
-        if (!this->has_parameter("ompl.planning_plugins")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.planning_plugins",
-                std::vector<std::string>{"ompl_interface/OMPLPlanner"});
-        }
-        if (!this->has_parameter("ompl.planning_plugin")) {
-            this->declare_parameter<std::string>(
-                "ompl.planning_plugin",
-                "ompl_interface/OMPLPlanner");
-        }
-        if (!this->has_parameter("ompl.request_adapters")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.request_adapters",
-                std::vector<std::string>{
-                    "default_planning_request_adapters/ResolveConstraintFrames",
-                    "default_planning_request_adapters/ValidateWorkspaceBounds",
-                    "default_planning_request_adapters/CheckStartStateBounds",
-                    "default_planning_request_adapters/CheckStartStateCollision"});
-        }
-        if (!this->has_parameter("ompl.response_adapters")) {
-            this->declare_parameter<std::vector<std::string>>(
-                "ompl.response_adapters",
-                std::vector<std::string>{
-                    "default_planning_response_adapters/ValidateSolution",
-                    "default_planning_response_adapters/DisplayMotionPath"});
-        }
-        if (!this->has_parameter("ompl.start_state_max_bounds_error")) {
-            this->declare_parameter<double>("ompl.start_state_max_bounds_error", 0.1);
-        }
-
-        if (!this->has_parameter("robot_description_kinematics.arm.kinematics_solver")) {
-            this->declare_parameter<std::string>(
-                "robot_description_kinematics.arm.kinematics_solver",
-                "pick_ik/PickIkPlugin");
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.kinematics_solver_timeout")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.kinematics_solver_timeout",
-                0.2);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.mode")) {
-            this->declare_parameter<std::string>(
-                "robot_description_kinematics.arm.mode",
-                "global");
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.position_scale")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.position_scale",
-                1.0);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.rotation_scale")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.rotation_scale",
-                0.03);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.position_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.position_threshold",
-                0.001);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.orientation_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.orientation_threshold",
-                0.08);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.cost_threshold")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.cost_threshold",
-                0.001);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.minimal_displacement_weight")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.minimal_displacement_weight",
-                0.02);
-        }
-        if (!this->has_parameter("robot_description_kinematics.arm.gd_step_size")) {
-            this->declare_parameter<double>(
-                "robot_description_kinematics.arm.gd_step_size",
-                0.0008);
-        }
-
-        if (!this->has_parameter("arm.kinematics_solver")) {
-            this->declare_parameter<std::string>("arm.kinematics_solver", "pick_ik/PickIkPlugin");
-        }
-        if (!this->has_parameter("arm.kinematics_solver_timeout")) {
-            this->declare_parameter<double>("arm.kinematics_solver_timeout", 0.2);
-        }
-        if (!this->has_parameter("arm.mode")) {
-            this->declare_parameter<std::string>("arm.mode", "global");
-        }
-        if (!this->has_parameter("arm.position_scale")) {
-            this->declare_parameter<double>("arm.position_scale", 1.0);
-        }
-        if (!this->has_parameter("arm.rotation_scale")) {
-            this->declare_parameter<double>("arm.rotation_scale", 0.03);
-        }
-        if (!this->has_parameter("arm.position_threshold")) {
-            this->declare_parameter<double>("arm.position_threshold", 0.001);
-        }
-        if (!this->has_parameter("arm.orientation_threshold")) {
-            this->declare_parameter<double>("arm.orientation_threshold", 0.30);
-        }
-        if (!this->has_parameter("arm.cost_threshold")) {
-            this->declare_parameter<double>("arm.cost_threshold", 0.001);
-        }
-        if (!this->has_parameter("arm.minimal_displacement_weight")) {
-            this->declare_parameter<double>("arm.minimal_displacement_weight", 0.02);
-        }
-        if (!this->has_parameter("arm.gd_step_size")) {
-            this->declare_parameter<double>("arm.gd_step_size", 0.0008);
-        }
-
-        std::vector<std::string> planning_plugins;
-        if (!this->get_parameter("ompl.planning_plugins", planning_plugins) ||
-            planning_plugins.empty() || planning_plugins.front().empty()) {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "ompl.planning_plugins",
-                    std::vector<std::string>{"ompl_interface/OMPLPlanner"}));
-        }
-
-        std::string planning_plugin;
-        if (!this->get_parameter("ompl.planning_plugin", planning_plugin) ||
-            planning_plugin.empty()) {
-            this->set_parameter(
-                rclcpp::Parameter("ompl.planning_plugin", "ompl_interface/OMPLPlanner"));
-        }
-
-        std::string kinematics_solver;
-        if (!this->get_parameter(
-                "robot_description_kinematics.arm.kinematics_solver",
-                kinematics_solver) ||
-            kinematics_solver.empty()) {
-            this->set_parameter(
-                rclcpp::Parameter(
-                    "robot_description_kinematics.arm.kinematics_solver",
-                    "pick_ik/PickIkPlugin"));
-        }
-
-        if (!this->get_parameter("arm.kinematics_solver", kinematics_solver) ||
-            kinematics_solver.empty()) {
-            this->set_parameter(
-                rclcpp::Parameter("arm.kinematics_solver", "pick_ik/PickIkPlugin"));
-        }
-    }
 
     static bool isContainerTarget(const std::string & target)
     {
@@ -1320,7 +1066,6 @@ private:
                 "em %s (%s).",
                 target.x(), target.y(), target.z(),
                 ik_reference_frame_.c_str(), label.c_str());
-            speak("!Nao posicionei o braco para a entrega");
             return false;
         }
 
@@ -1363,7 +1108,6 @@ private:
         slot_table_poses_ = this->get_parameter("slot_table_poses").as_string_array();
         slot_selection_ws_prefixes_ =
             this->get_parameter("slot_selection_ws_prefixes").as_string_array();
-        slot_excluded_poses_ = this->get_parameter("slot_excluded_poses").as_string_array();
         slot_obstacle_tag_frames_ =
             this->get_parameter("slot_obstacle_tag_frames").as_string_array();
         slot_observe_dwell_sec_ = this->get_parameter("slot_observe_dwell_sec").as_double();
@@ -1373,22 +1117,8 @@ private:
         slot_min_clearance_m_ = this->get_parameter("slot_min_clearance_m").as_double();
         slot_container_clearance_m_ =
             this->get_parameter("slot_container_clearance_m").as_double();
-        slot_margin_cap_m_ = this->get_parameter("slot_margin_cap_m").as_double();
-        slot_tie_epsilon_m_ = this->get_parameter("slot_tie_epsilon_m").as_double();
-        slot_named_pose_error_m_ = this->get_parameter("slot_named_pose_error_m").as_double();
-        max_pose_error_m_ = this->get_parameter("max_pose_error_m").as_double();
         slot_memory_enabled_ = this->get_parameter("slot_memory_enabled").as_bool();
         slot_memory_ttl_sec_ = this->get_parameter("slot_memory_ttl_sec").as_double();
-        slot_fallback_free_xy_enabled_ =
-            this->get_parameter("slot_fallback_free_xy_enabled").as_bool();
-        slot_fallback_grid_step_m_ =
-            this->get_parameter("slot_fallback_grid_step_m").as_double();
-        slot_fallback_wrist_offset_rad_ =
-            this->get_parameter("slot_fallback_wrist_offset_rad").as_double();
-        slot_observe_empty_gripper_first_ =
-            this->get_parameter("slot_observe_empty_gripper_first").as_bool();
-        slot_overlap_refuse_margin_m_ =
-            this->get_parameter("slot_overlap_refuse_margin_m").as_double();
     }
 
     static std::string normalizedWs(std::string ws)
@@ -1684,96 +1414,6 @@ private:
         return ranked;
     }
 
-    /// Poses nomeadas do SRDF que pertencem a mesa `base` (base, base.1,
-    /// base.2, ...), com a FK do TCP no frame da base do braco. Nunca decide
-    /// pelo sufixo: na Mesa5 o .1 e a ESQUERDA e o .2 a direita, ao contrario
-    /// das outras. Rejeita a familia "de costas" (q3<0 ou q1 longe do azimute
-    /// do alvo), o mesmo criterio do require_forward da IK custom.
-    std::vector<TableSlotCandidate> enumerateTableSlots(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::string & base,
-        std::string * error) const
-    {
-        static const std::array<const char *, 5> kJoints{
-            "manip_joint1", "manip_joint2", "manip_joint3", "manip_joint4", "manip_joint5"};
-
-        std::vector<TableSlotCandidate> out;
-        const std::vector<std::string> names = arm->getNamedTargets();
-        for (const std::string & name : names) {
-            bool belongs = (name == base);
-            if (!belongs && name.size() > base.size() + 1 &&
-                name.compare(0, base.size(), base) == 0 && name[base.size()] == '.')
-            {
-                belongs = std::all_of(
-                    name.begin() + static_cast<long>(base.size()) + 1, name.end(),
-                    [](unsigned char c) {return std::isdigit(c) != 0;});
-            }
-            if (!belongs) {
-                continue;
-            }
-            if (std::find(slot_excluded_poses_.begin(), slot_excluded_poses_.end(), name) !=
-                slot_excluded_poses_.end())
-            {
-                RCLCPP_WARN(get_logger(), "[SLOT] %s excluida por parametro.", name.c_str());
-                continue;
-            }
-
-            const std::map<std::string, double> jv = arm->getNamedTargetValues(name);
-            TableSlotCandidate c;
-            c.name = name;
-            c.is_center = (name == base);
-            bool complete = true;
-            for (std::size_t i = 0; i < kJoints.size(); ++i) {
-                const auto it = jv.find(kJoints[i]);
-                if (it == jv.end()) {
-                    complete = false;
-                    break;
-                }
-                c.q[i] = it->second;
-            }
-            if (!complete) {
-                RCLCPP_WARN(
-                    get_logger(), "[SLOT] %s sem as 5 juntas no SRDF — ignorada.",
-                    name.c_str());
-                continue;
-            }
-
-            Eigen::Matrix3d rot;
-            manip_task_execution::forwardKinematics(
-                c.q, manip_task_execution::ArmModel{}, c.p, rot);
-
-            const double azimuth = std::atan2(c.p.y(), c.p.x());
-            const double dq1 = wrapAngle(c.q[0] - azimuth);
-            if (c.q[2] < 0.0 || std::abs(dq1) > M_PI / 2.0) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[SLOT] %s e da familia 'de costas' (q1-azimute=%.0f graus, q3=%.3f) — "
-                    "ignorada (regravar a pose no SRDF).",
-                    name.c_str(), dq1 * 180.0 / M_PI, c.q[2]);
-                continue;
-            }
-            out.push_back(c);
-        }
-
-        // Centro primeiro (desempate), depois ordem alfabetica estavel.
-        std::stable_sort(
-            out.begin(), out.end(),
-            [](const TableSlotCandidate & a, const TableSlotCandidate & b) {
-                if (a.is_center != b.is_center) {return a.is_center;}
-                return a.name < b.name;
-            });
-
-        const bool has_center = !out.empty() && out.front().is_center;
-        if (!has_center || out.size() < 2) {
-            if (error) {
-                *error = "mesa '" + base + "': " + std::to_string(out.size()) +
-                    " pose(s) valida(s)" + (has_center ? "" : ", sem a pose central");
-            }
-            return {};
-        }
-        return out;
-    }
-
     double clearanceForFrame(const std::string & frame) const
     {
         const bool container = frame.rfind("ct_", 0) == 0 || isContainerTarget(frame);
@@ -1939,44 +1579,6 @@ private:
         }
     }
 
-    double marginAt(
-        const Eigen::Vector3d & p,
-        const std::map<std::string, TableObstacle> & obstacles) const
-    {
-        double margin = slot_margin_cap_m_;
-        for (const auto & kv : obstacles) {
-            const double d = std::hypot(p.x() - kv.second.p.x(), p.y() - kv.second.p.y());
-            margin = std::min(margin, d - kv.second.clearance);
-        }
-        return margin;
-    }
-
-    /// Indice do melhor candidato (maior margem); empate dentro de epsilon
-    /// fica com quem vem antes na lista (centro primeiro). `skip` exclui um
-    /// indice (para achar o 2o melhor).
-    int bestCandidate(const std::vector<TableSlotCandidate> & c, int skip = -1) const
-    {
-        int best = -1;
-        for (int i = 0; i < static_cast<int>(c.size()); ++i) {
-            if (i == skip) {continue;}
-            if (best < 0 || c[static_cast<std::size_t>(i)].margin >
-                c[static_cast<std::size_t>(best)].margin + slot_tie_epsilon_m_)
-            {
-                best = i;
-            }
-        }
-        return best;
-    }
-
-    std::string sideOf(const Eigen::Vector3d & p) const
-    {
-        // X do frame da base do braco: +X = direita do robo (convencao do
-        // tag_direita em moveToPlaceTarget).
-        if (p.x() > 0.05) {return "a direita";}
-        if (p.x() < -0.05) {return "a esquerda";}
-        return "no centro";
-    }
-
     /// Onde a ponta realmente parou, pela FK das juntas atuais (mesmo modelo
     /// da IK; nao depende do TF tcp da Pi). Devolve o erro 3D ou -1 sem estado.
     double tcpErrorByFk(
@@ -2003,335 +1605,6 @@ private:
         manip_task_execution::forwardKinematics(q, manip_task_execution::ArmModel{}, p, rot);
         if (actual) {*actual = p;}
         return (p - target).norm();
-    }
-
-    /// Vai a uma pose nomeada de slot e confere a chegada. Fora da tolerancia:
-    /// reenvia o MESMO alvo uma vez; ainda fora = WARN e segue (nunca aborta
-    /// com o bloco na garra). Devolve false so se plan/execute falhou.
-    bool goToNamedSlot(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const TableSlotCandidate & slot,
-        const std::map<std::string, TableObstacle> & obstacles,
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle)
-    {
-        publishStage(goal_handle, "going_table_slot");
-        if (!motion_->moveJointsLast(arm, slot.q, {1}, "go slot " + slot.name)) {
-            return false;
-        }
-
-        publishStage(goal_handle, "verifying_slot_arrival");
-        Eigen::Vector3d actual = slot.p;
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            if (!sleepInterruptibly(std::chrono::milliseconds(300))) {
-                return false;
-            }
-            const double err = tcpErrorByFk(arm, slot.p, &actual);
-            if (err < 0.0) {
-                if (attempt == 0) {
-                    RCLCPP_WARN(get_logger(), "[SLOT] sem joint_states para conferir a chegada em %s — tentando de novo.", slot.name.c_str());
-                    continue;
-                }
-                RCLCPP_ERROR(get_logger(), "[SLOT] sem joint_states em %s — soltando SEM conferir a chegada.", slot.name.c_str());
-                speak("Nao conferi a ponta antes de soltar");
-                return true;
-            }
-            RCLCPP_INFO(
-                get_logger(),
-                "[SLOT] %s: ponta em [%.3f %.3f %.3f], alvo [%.3f %.3f %.3f], erro %.1f cm (max %.1f)",
-                slot.name.c_str(), actual.x(), actual.y(), actual.z(),
-                slot.p.x(), slot.p.y(), slot.p.z(), err * 100.0,
-                slot_named_pose_error_m_ * 100.0);
-            if (err <= slot_named_pose_error_m_) {
-                return true;
-            }
-            if (attempt == 0) {
-                RCLCPP_WARN(get_logger(), "[SLOT] fora da tolerancia — reenviando %s uma vez.", slot.name.c_str());
-                publishStage(goal_handle, "going_table_slot_retry");
-                arm->setStartStateToCurrentState();
-                arm->setNamedTarget(slot.name);
-                if (!motion_->planAndExecute(arm, "re-go slot " + slot.name)) {
-                    return false;
-                }
-            }
-        }
-        // Fora da tolerancia duas vezes: a margem que vale e a da posicao
-        // REAL da ponta. Slot que era livre e virou ocupado = nao soltar aqui
-        // (o chamador sobe a pegar_obj e tenta o proximo).
-        const double real_margin = marginAt(actual, obstacles);
-        if (slot.margin >= 0.0 && real_margin < 0.0) {
-            RCLCPP_WARN(
-                get_logger(),
-                "[SLOT] %s: ponta parou com margem real %+.1f cm (< 0) — nao solto aqui.",
-                slot.name.c_str(), real_margin * 100.0);
-            return false;
-        }
-        RCLCPP_WARN(
-            get_logger(),
-            "[SLOT] %s ainda fora da tolerancia apos reenvio (margem real %+.1f cm) — soltando assim mesmo.",
-            slot.name.c_str(), real_margin * 100.0);
-        speak("A ponta parou um pouco fora do ponto");
-        return true;
-    }
-
-    /// Ultimo recurso: XY livre dentro do envelope das poses ensinadas (bbox
-    /// dos candidatos; Z da pose central, folga validada sobre o tampo).
-    /// Aceita se melhorar a margem do melhor slot em >= 2 cm, qualquer sinal,
-    /// e se a IK custom (frontal) for factivel — testando os melhores pontos
-    /// em ordem, porque perto da borda do envelope pode nao haver solucao.
-    bool planFreeXy(
-        const std::vector<TableSlotCandidate> & candidates,
-        const std::map<std::string, TableObstacle> & obstacles,
-        double best_named_margin,
-        std::array<double, 5> * q_out,
-        Eigen::Vector3d * p_out,
-        double * margin_out) const
-    {
-        // Envelope = o ARCO das poses ensinadas: anel radial [r_min, r_max]
-        // (+3 cm de banda) e faixa azimutal entre os candidatos extremos. Um
-        // bbox retangular incluiria pontos ate 11 cm mais perto/longe do robo
-        // do que qualquer pose validada.
-        double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
-        double rmin = 1e9, rmax = -1e9, azmin = 1e9, azmax = -1e9;
-        for (const auto & c : candidates) {
-            xmin = std::min(xmin, c.p.x()); xmax = std::max(xmax, c.p.x());
-            ymin = std::min(ymin, c.p.y()); ymax = std::max(ymax, c.p.y());
-            const double r = std::hypot(c.p.x(), c.p.y());
-            const double az = std::atan2(c.p.y(), c.p.x());
-            rmin = std::min(rmin, r); rmax = std::max(rmax, r);
-            azmin = std::min(azmin, az); azmax = std::max(azmax, az);
-        }
-        constexpr double kRadialBand = 0.03;
-        const double z = candidates.front().p.z();   // centro (lista ordenada)
-        const double step = std::max(0.005, slot_fallback_grid_step_m_);
-
-        struct Pt {Eigen::Vector3d p; double margin;};
-        std::vector<Pt> grid;
-        for (double x = xmin; x <= xmax + 1e-9; x += step) {
-            for (double y = ymin; y <= ymax + 1e-9; y += step) {
-                const double r = std::hypot(x, y);
-                const double az = std::atan2(y, x);
-                if (r < rmin - kRadialBand || r > rmax + kRadialBand ||
-                    az < azmin || az > azmax)
-                {
-                    continue;
-                }
-                const Eigen::Vector3d p(x, y, z);
-                const double m = marginAt(p, obstacles);
-                if (m >= best_named_margin + 0.02) {
-                    grid.push_back({p, m});
-                }
-            }
-        }
-        if (grid.empty()) {
-            return false;
-        }
-        std::sort(grid.begin(), grid.end(), [](const Pt & a, const Pt & b) {return a.margin > b.margin;});
-
-        constexpr std::size_t kMaxIkTries = 10;
-        for (std::size_t i = 0; i < grid.size() && i < kMaxIkTries; ++i) {
-            std::array<double, 5> q{};
-            if (!manip_task_execution::solveIk(
-                    grid[i].p, manip_task_execution::ToolDirection::kDown, 0.0, q))
-            {
-                continue;
-            }
-            // Linha dos dedos como nas poses ensinadas (q5 do centro) mais
-            // o offset de teste; trocar q5 nao move a ponta.
-            q[4] = candidates.front().q[4] + slot_fallback_wrist_offset_rad_;
-            *q_out = q;
-            *p_out = grid[i].p;
-            *margin_out = grid[i].margin;
-            return true;
-        }
-        return false;
-    }
-
-    /// Caminho completo da mesa comum com escolha de slot. Devolve false
-    /// apenas em falha de movimento com o bloco na garra (o chamador marca
-    /// falha_com_bloco_na_garra).
-    bool placeWithSlotSelection(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::string & table_pose,
-        const std::string & ws,
-        const std::string & carried_tag,
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle)
-    {
-        std::string enum_error;
-        std::vector<TableSlotCandidate> candidates =
-            enumerateTableSlots(arm, table_pose, &enum_error);
-        if (candidates.empty()) {
-            RCLCPP_WARN(
-                get_logger(),
-                "[SLOT] %s — caindo na pose unica legada '%s'.",
-                enum_error.c_str(), table_pose.c_str());
-            speak("~Indo para a pose de entrega " + spokenTargetName(table_pose));
-            std::array<double, 5> q{};
-            if (manip_task_execution::ArmMotion::namedPoseJoints(arm, table_pose, q)) {
-                return motion_->moveJointsLast(arm, q, {1}, "go " + table_pose);
-            }
-            arm->setStartStateToCurrentState();
-            arm->setEndEffectorLink("tcp");
-            arm->setNamedTarget(table_pose);
-            return motion_->planAndExecute(arm, "go " + table_pose);
-        }
-        for (const auto & c : candidates) {
-            RCLCPP_INFO(
-                get_logger(),
-                "[SLOT] candidato %-10s %s x=%+.3f y=%.3f z=%+.3f (%s)",
-                c.name.c_str(), c.is_center ? "[centro]" : "        ",
-                c.p.x(), c.p.y(), c.p.z(), sideOf(c.p).c_str());
-        }
-
-        // 1) Olhar a mesa (+ o que ja foi visto de garra vazia, + memoria).
-        publishStage(goal_handle, "observing_table");
-        speak("~Olhando a mesa antes de soltar");
-        std::map<std::string, TableObstacle> obstacles = early_obstacles_;
-        if (!observeTableObstacles(
-                carried_tag, candidates.front().p, pegar_obj_arrival_time_, obstacles))
-        {
-            return false;  // cancelado
-        }
-        addMemoryObstacles(ws, carried_tag, obstacles);
-
-        // 2) Pontuar.
-        publishStage(goal_handle, "selecting_slot");
-        for (const auto & kv : obstacles) {
-            const auto & ob = kv.second;
-            RCLCPP_INFO(
-                get_logger(),
-                "[SLOT] obstaculo %-24s x=%+.3f y=%.3f z=%+.3f idade=%.1fs folga=%.2f (%s)",
-                ob.frame.c_str(), ob.p.x(), ob.p.y(), ob.p.z(), ob.age_sec,
-                ob.clearance, ob.origin.c_str());
-        }
-        for (auto & c : candidates) {
-            c.margin = marginAt(c.p, obstacles);
-        }
-        const int best_i = bestCandidate(candidates);
-        const int second_i = bestCandidate(candidates, best_i);
-        const TableSlotCandidate & best = candidates[static_cast<std::size_t>(best_i)];
-        for (const auto & c : candidates) {
-            RCLCPP_INFO(
-                get_logger(), "[SLOT] margem %-10s %+.1f cm%s",
-                c.name.c_str(), c.margin * 100.0, (&c == &best) ? "  <-- escolhida" : "");
-        }
-
-        const std::size_t n_obs = obstacles.size();
-        if (n_obs == 0) {
-            speak("Mesa livre, entregando no centro");
-        } else if (best.margin >= 0.0) {
-            speak("Vi " + std::to_string(n_obs) + " objeto" + (n_obs > 1 ? "s" : "") +
-                " na mesa, entregando " + sideOf(best.p));
-        }
-
-        // 3) Pose escolhida (e, se falhar, a 2a melhor — sempre subindo a
-        //    pegar_obj antes). Cada tentativa passa pelo mesmo tratamento de
-        //    "sem folga" (XY livre por flag / menos ruim com aviso / recusa
-        //    opcional por sobreposicao fisica).
-        if (tryPlaceAtSlot(arm, best, candidates, obstacles, table_pose, goal_handle)) {
-            return true;
-        }
-        if (cancellationRequested() || last_place_failure_reason_ == "sem_espaco_na_mesa") {
-            return false;
-        }
-        if (second_i < 0) {
-            return false;
-        }
-        const TableSlotCandidate & second = candidates[static_cast<std::size_t>(second_i)];
-        RCLCPP_WARN(
-            get_logger(),
-            "[SLOT] falhou em %s — subindo a pegar_obj e tentando %s (margem %+.1f cm).",
-            best.name.c_str(), second.name.c_str(), second.margin * 100.0);
-        publishStage(goal_handle, "recovering_pegar_obj");
-        arm->setStartStateToCurrentState();
-        arm->setEndEffectorLink("tcp");
-        arm->setNamedTarget("pegar_obj");
-        if (!motion_->planAndExecute(arm, "recover pegar_obj before 2nd slot")) {
-            return false;
-        }
-        return tryPlaceAtSlot(arm, second, candidates, obstacles, table_pose, goal_handle);
-    }
-
-    /// Leva o bloco ao slot `slot` (braco em pegar_obj). Se o slot nao tem
-    /// folga: com a flag, tenta primeiro um XY livre que melhore a margem;
-    /// senao (decisao do operador) vai ao "menos ruim" avisando — a menos que
-    /// a margem indique sobreposicao fisica e slot_overlap_refuse_margin_m
-    /// esteja ligado, caso em que recusa soltar (sem_espaco_na_mesa).
-    /// Devolve false em falha de movimento (chamador decide o retry).
-    bool tryPlaceAtSlot(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const TableSlotCandidate & slot,
-        const std::vector<TableSlotCandidate> & candidates,
-        const std::map<std::string, TableObstacle> & obstacles,
-        const std::string & table_pose,
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle)
-    {
-        if (slot.margin < 0.0) {
-            if (slot_fallback_free_xy_enabled_) {
-                speak("Mesa cheia, calculando um ponto livre");
-                std::array<double, 5> q{};
-                Eigen::Vector3d p;
-                double m = 0.0;
-                if (planFreeXy(candidates, obstacles, slot.margin, &q, &p, &m)) {
-                    RCLCPP_INFO(
-                        get_logger(),
-                        "[SLOT] XY livre [%+.3f %.3f %+.3f] margem %+.1f cm -> j [%.4f %.4f %.4f %.4f %.4f]",
-                        p.x(), p.y(), p.z(), m * 100.0, q[0], q[1], q[2], q[3], q[4]);
-                    publishStage(goal_handle, "place_free_xy");
-                    bool ok = motion_->moveJointsLast(arm, q, {1}, "place free xy " + table_pose);
-                    if (ok) {
-                        if (!sleepInterruptibly(std::chrono::milliseconds(300))) {
-                            return false;
-                        }
-                        const double err = tcpErrorByFk(arm, p);
-                        if (err < 0.0) {
-                            RCLCPP_WARN(get_logger(), "[SLOT] XY livre: sem joint_states para conferir a chegada — soltando sem verificacao.");
-                            speak("Nao conferi a ponta antes de soltar");
-                        } else if (err > max_pose_error_m_) {
-                            ok = false;
-                            RCLCPP_WARN(get_logger(), "[SLOT] XY livre: ponta a %.1f cm do alvo (max %.1f).", err * 100.0, max_pose_error_m_ * 100.0);
-                        }
-                    }
-                    if (ok) {
-                        last_slot_decision_ = SlotDecision{"free_xy", table_pose, p, m, std::nullopt};
-                        return true;
-                    }
-                    // Recuperar SEMPRE por cima: subir a pegar_obj antes de
-                    // qualquer outro alvo na mesa.
-                    publishStage(goal_handle, "place_free_xy_recover");
-                    arm->setStartStateToCurrentState();
-                    arm->setEndEffectorLink("tcp");
-                    arm->setNamedTarget("pegar_obj");
-                    if (!motion_->planAndExecute(arm, "recover pegar_obj after free xy")) {
-                        return false;
-                    }
-                } else {
-                    RCLCPP_WARN(get_logger(), "[SLOT] nenhum XY livre melhora a margem em 2 cm com IK factivel.");
-                }
-            }
-            if (slot.margin < slot_overlap_refuse_margin_m_) {
-                // Margem tao negativa que os corpos se sobrepoem (cubo em
-                // cima de cubo). Ligado por parametro; default desligado para
-                // respeitar a decisao "coloca no menos ruim".
-                RCLCPP_ERROR(
-                    get_logger(),
-                    "[SLOT] RECUSADO: %s com margem %+.1f cm (< %+.1f) = sobreposicao fisica — nao solto.",
-                    slot.name.c_str(), slot.margin * 100.0, slot_overlap_refuse_margin_m_ * 100.0);
-                speak("!Sem espaco na mesa, nao vou soltar aqui");
-                last_place_failure_reason_ = "sem_espaco_na_mesa";
-                return false;
-            }
-            RCLCPP_WARN(
-                get_logger(),
-                "[SLOT] SEM FOLGA: %s com margem %+.1f cm — entregando no ponto menos ocupado (decisao do operador).",
-                slot.name.c_str(), slot.margin * 100.0);
-            speak("Sem folga na mesa, entregando no ponto menos ocupado");
-        }
-
-        if (!goToNamedSlot(arm, slot, obstacles, goal_handle)) {
-            return false;
-        }
-        last_slot_decision_ = SlotDecision{slot.name, table_pose, slot.p, slot.margin, std::nullopt};
-        return true;
     }
 
     /// Grava na memoria onde o bloco foi solto (posicao FK real da ponta).
@@ -2442,7 +1715,6 @@ private:
         surface_front_lidar_half_width_m_ = this->get_parameter("surface_front_lidar_half_width_m").as_double();
         surface_front_lidar_max_dev_m_ = this->get_parameter("surface_front_lidar_max_dev_m").as_double();
         surface_front_prior_tolerance_m_ = this->get_parameter("surface_front_prior_tolerance_m").as_double();
-        surface_wall_lidar_enabled_ = this->get_parameter("surface_wall_lidar_enabled").as_bool();
         surface_scan_topic_ = this->get_parameter("surface_scan_topic").as_string();
         surface_tilt_ladder_deg_ = this->get_parameter("surface_tilt_ladder_deg").as_double_array();
         surface_pre_lift_m_ = this->get_parameter("surface_pre_lift_m").as_double();
@@ -2459,7 +1731,6 @@ private:
         surface_desired_object_clearance_m_ =
             this->get_parameter("surface_desired_object_clearance_m").as_double();
         surface_weight_below_desired_ = this->get_parameter("surface_weight_below_desired").as_double();
-        surface_fallback_legacy_slots_ = this->get_parameter("surface_fallback_legacy_slots").as_bool();
         surface_front_prior_mode_ = this->get_parameter("surface_front_prior_mode").as_string();
         surface_grid_color_topic_ = this->get_parameter("surface_grid_color_topic").as_string();
         surface_replan_color_enabled_ = this->get_parameter("surface_replan_color_enabled").as_bool();
@@ -2721,7 +1992,7 @@ private:
         // Frente medida pelo LiDAR (face da mesa): vira fallback E prior
         // apertado para validar a frente vista pela camera.
         std::vector<std::pair<double, double>> lidar_pts;
-        if (surface_front_lidar_enabled_ || surface_wall_lidar_enabled_) {
+        if (surface_front_lidar_enabled_) {
             lidar_pts = lidarPointsInArmFrame();
         }
         if (surface_front_lidar_enabled_ && !lidar_pts.empty()) {
@@ -2742,7 +2013,6 @@ private:
             opts.front_prior_tolerance_m, manip_task_execution::frontPriorModeName(opts.front_prior_mode));
 
         publishStage(goal_handle, "surface_observing");
-        speak("~Olhando a mesa para achar um lugar livre");
         tags_->waitForCameraStream("PLACE superficie");
         publishSurfaceObserve(true);
 
@@ -2782,7 +2052,7 @@ private:
             }
             // Tags/containers por TF (dwell slot_observe_dwell_sec, durante o
             // qual as grades chegam) + memoria.
-            std::map<std::string, TableObstacle> obstacles = early_obstacles_;
+            std::map<std::string, TableObstacle> obstacles;
             if (!observeTableObstacles(
                     carried_tag, Eigen::Vector3d(p_named.x(), p_named.y(), target_z), stopped, obstacles))
             {
@@ -2819,34 +2089,6 @@ private:
             }
             const manip_task_execution::SurfaceGrid grid = toSurfaceGrid(*grid_msg);
             SurfacePlan p = manip_task_execution::planSurfacePlacement(grid, rules, extra, opts);
-            // Paredes pelo LiDAR (opt-in): so' acrescenta.
-            if (surface_wall_lidar_enabled_ && p.table_seen) {
-                const auto & pts = lidar_pts;
-                if (!pts.empty()) {
-                    const double front_y = p.front.found ? p.front.y0 : surface_front_fallback_y_m_;
-                    std::optional<double> lx, rx;
-                    if (p.left.found) {lx = p.left.x;}
-                    if (p.right.found) {rx = p.right.x;}
-                    const auto walls = manip_task_execution::detectSideWalls(
-                        pts, front_y, lx, rx, manip_task_execution::SideWallParams{});
-                    bool changed = false;
-                    if (walls.right_found && !rules.wall_right_x) {
-                        rules.wall_right = true;
-                        rules.wall_right_x = walls.right_x;
-                        changed = true;
-                        RCLCPP_WARN(get_logger(), "[SUPERFICIE] LiDAR: parede a DIREITA em x=%.3f (%d pts).", walls.right_x, walls.right_points);
-                    }
-                    if (walls.left_found && !rules.wall_left_x) {
-                        rules.wall_left = true;
-                        rules.wall_left_x = walls.left_x;
-                        changed = true;
-                        RCLCPP_WARN(get_logger(), "[SUPERFICIE] LiDAR: parede a ESQUERDA em x=%.3f (%d pts).", walls.left_x, walls.left_points);
-                    }
-                    if (changed) {
-                        p = manip_task_execution::planSurfacePlacement(grid, rules, extra, opts);
-                    }
-                }
-            }
             RCLCPP_INFO(
                 get_logger(), "[SUPERFICIE] vista %zu/%zu (%s): %s",
                 k + 1, poses.size(), pose.c_str(), p.diagnostics.c_str());
@@ -2874,7 +2116,6 @@ private:
         if (!plan || !plan->table_seen) {
             RCLCPP_WARN(get_logger(), "[SUPERFICIE] mesa nao vista pela camera.");
             last_surface_summary_ = "mesa_nao_vista";
-            speak("Nao consegui ver a mesa");
             return SurfaceOutcome::kTableNotSeen;
         }
         // Replanejamento SO' POR COR (2026-10-21): as vistas deram 0 candidatos
@@ -2903,7 +2144,6 @@ private:
                     get_logger(),
                     "[SUPERFICIE] 0 candidatos com a grade com profundidade (%s) — replanejando so' pela cor.",
                     plan->rejectionSummary().c_str());
-                speak("~Olhando de novo so pela cor");
                 const manip_task_execution::SurfaceGrid grid_color = toSurfaceGrid(*color_msg);
                 SurfacePlan pc = manip_task_execution::planSurfacePlacement(grid_color, rules, extra, opts);
                 RCLCPP_INFO(get_logger(), "[SUPERFICIE] vista so' por cor: %s", pc.diagnostics.c_str());
@@ -2919,7 +2159,6 @@ private:
                 get_logger(), "[SUPERFICIE] nenhum ponto livre que respeite as regras: %s%s (%s).",
                 plan->rejectionSummary().c_str(), color_note.c_str(), plan->diagnostics.c_str());
             last_surface_summary_ = "sem_espaco: " + plan->rejectionSummary() + color_note;
-            speak("Nao achei lugar livre na mesa");
             return SurfaceOutcome::kNoSpace;
         }
         if (plan->front.from_fallback) {
@@ -3008,7 +2247,6 @@ private:
             const SurfaceChoice & ch = feasible[a];
             const std::size_t n_obs = static_cast<std::size_t>(plan->n_obstacle > 0 ? 1 : 0);
             (void)n_obs;
-            speak("Achei lugar livre, entregando " + sideOf(ch.target));
             publishStage(goal_handle, "surface_approach");
             RCLCPP_INFO(
                 get_logger(),
@@ -3030,7 +2268,6 @@ private:
             const double err_z = err < 0.0 ? 0.0 : std::abs(actual.z() - ch.target.z());
             if (err < 0.0) {
                 RCLCPP_WARN(get_logger(), "[SUPERFICIE] sem joint_states para conferir a chegada — soltando sem conferir.");
-                speak("Nao conferi a ponta antes de soltar");
             } else if (err_xy > surface_arrival_xy_tolerance_m_ || err_z > surface_arrival_z_tolerance_m_) {
                 RCLCPP_WARN(
                     get_logger(),
@@ -3152,15 +2389,11 @@ private:
         if (preseen) {
             base_tf = stack_preseen_base_->tf;
             publishStage(goal_handle, "stack_using_preseen_base");
-            speak("~Empilhando pela leitura de antes");
             RCLCPP_INFO(
                 get_logger(), "[STACK] usando a leitura de garra vazia de %s (sem reler com o bloco).",
                 base_frame.c_str());
         } else {
             publishStage(goal_handle, "stack_detecting_base");
-            speak(
-                isReferenceKind(kind) ? "Procurando a marca da pilha" :
-                "Procurando o bloco de baixo " + spokenTargetName(base_frame));
             tags_->waitForCameraStream("PLACE");
         }
         if (!preseen &&
@@ -3181,7 +2414,6 @@ private:
                 stackBaseFromMemory(ws, base_frame, base_tf))
             {
                 from_memory = true;
-                speak("Nao vi o bloco de baixo, vou empilhar pela memoria");
             }
             if (!seen && !from_memory) {
                 return StackOutcome::kBaseNotSeen;
@@ -3552,7 +2784,6 @@ private:
         }
 
         publishStage(goal_handle, "stack_pre_pose");
-        speak("~Levando o bloco para cima da pilha");
         // Todas as juntas juntas (pedido do operador 2026-08-24) — sem o
         // "j2 por ultimo" dos slots.
         if (!motion_->moveToJoints(arm, q_lift, "stack pre-pose above " + base_frame)) {
@@ -3650,10 +2881,6 @@ private:
         stack_preseen_base_.reset();
         pp_slot_ocupado_.clear();
         publishStage(goal_handle, "stack_pre_observe");
-        speak(
-            pp_slot ? "Olhando o encaixe " + spokenTargetName(base_frame) + " antes de pegar o bloco" :
-            isReferenceKind(kind) ? "Olhando a marca da pilha antes de pegar o bloco" :
-            "Olhando o bloco de baixo " + spokenTargetName(base_frame) + " antes de pegar o bloco");
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pegar_obj");
@@ -3696,7 +2923,6 @@ private:
                 "[PP] %s a %+.3f m do eixo do robo (limite %.2f): peco a base %+.2f m de lado "
                 "antes de pegar o bloco.",
                 base_frame.c_str(), pp_x, pp_alinhar_base_m_, last_suggested_shift_m_);
-            speak("~Vou me alinhar com o encaixe");
             return true;
         }
         // Mesmo pre-alinhamento lateral do placeStackedOnFrame.
@@ -3854,7 +3080,6 @@ private:
                 "[STACK] base %s lida de garra vazia: x=%.4f y=%.4f z=%.4f — agora pego o bloco.",
                 base_frame.c_str(), tf.transform.translation.x, tf.transform.translation.y,
                 tf.transform.translation.z);
-            speak("~Achei a pilha, vou pegar o bloco");
         } else {
             RCLCPP_WARN(
                 get_logger(),
@@ -4037,7 +3262,6 @@ private:
             tf = stack_preseen_base_->tf;
         } else {
             publishStage(goal_handle, "pp_procurando_slot");
-            speak("Procurando o encaixe " + spokenTargetName(slot_frame));
             tags_->waitForCameraStream("PLACE");
             if (!stackReadBase(slot_frame, tf, std::nullopt, "pp detect " + slot_frame)) {
                 return StackOutcome::kBaseNotSeen;
@@ -4100,7 +3324,6 @@ private:
                 yaw_garra += std::max(-0.26, std::min(0.26, m.giro));
             };
 
-        speak("~Chegando no encaixe " + spokenTargetName(slot_frame));
         const std::size_t n = std::min(pp_recuo_m_.size(), pp_altura_m_.size());
         if (n == 0) {
             RCLCPP_ERROR(get_logger(), "[PP] pp_recuo_m/pp_altura_m vazios.");
@@ -4169,7 +3392,6 @@ private:
                 get_logger(),
                 "[PP] a camera nao mediu o furo em nenhuma parada (%s) - deso reto pelo palpite da tag.",
                 med.texto.c_str());
-            speak("Nao vi o encaixe, vou descer pelo que tenho");
         }
         // 3) Desce reto em z. Com medida, da altura VISTA do fundo do cubo (o
         // braco cede de 7 a 13 mm com o cubo) ate' pp_entra_no_furo_m abaixo do
@@ -4345,9 +3567,6 @@ private:
             if (!forcar && std::abs(e_tag) <= tol && std::abs(e_lado) <= tol) {
                 RCLCPP_INFO(
                     get_logger(), "[PP-AJUSTE] cubo no furo%s.", empurroes > 0 ? " depois do ajuste" : "");
-                if (empurroes > 0) {
-                    speak("~Bloco ajustado no encaixe");
-                }
                 return;
             }
             if (empurroes >= max_empurroes) {
@@ -4408,7 +3627,6 @@ private:
                 return;
             }
             q_baixo[4] = q_pre[4];   // mesmo giro nas duas
-            speak("~O bloco ficou fora do encaixe, vou ajustar");
             publishStage(goal_handle, "pp_ajuste_abrindo");
             if (!ppMoverDedos(gripper, aberto, aberto, "pp ajuste abrir")) {
                 RCLCPP_WARN(get_logger(), "[PP-AJUSTE] a garra nao abriu - sem ajuste.");
@@ -4646,50 +3864,6 @@ private:
         return true;
     }
 
-    /// Escada da SOLTURA (rodada 2): para cada inclinacao t da escada resolve
-    /// o alvo (+ compensacao de inclinacao em z, tiltDropZCompensation, se
-    /// `comp_w` > 0) e a pre-pose `pre_lift` acima. Com `mixed_pre_tilt`,
-    /// quando a pre-pose nao resolve na MESMA inclinacao, aceita a pre-pose
-    /// numa inclinacao MAIOR da escada: no slot a descida final vertical vale
-    /// mais que a pre-pose vertical (a 0,36 m a pre-pose a 0 graus so'
-    /// resolve com lift <= 2 cm). Sai o alvo comandado (compensado) e as
-    /// duas inclinacoes.
-    static bool solveDropLadder(
-        const Eigen::Vector3d & target,
-        double pre_lift,
-        const std::vector<double> & ladder_deg,
-        double comp_w,
-        double comp_h,
-        bool mixed_pre_tilt,
-        std::array<double, 5> & q_final,
-        std::array<double, 5> & q_lift,
-        double & tilt_final,
-        double & tilt_pre,
-        Eigen::Vector3d & target_cmd)
-    {
-        const std::vector<double> tilts = tiltLadderRad(ladder_deg);
-        for (std::size_t i = 0; i < tilts.size(); ++i) {
-            const double t = tilts[i];
-            const double dz = comp_w > 0.0 ?
-                manip_task_execution::tiltDropZCompensation(t, comp_w, comp_h) : 0.0;
-            const Eigen::Vector3d cmd = target + Eigen::Vector3d(0.0, 0.0, dz);
-            if (!manip_task_execution::solveIk(cmd, t, 0.0, q_final)) {
-                continue;
-            }
-            const Eigen::Vector3d lift = cmd + Eigen::Vector3d(0.0, 0.0, pre_lift);
-            const std::size_t j_end = mixed_pre_tilt ? tilts.size() : i + 1;
-            for (std::size_t j = i; j < j_end; ++j) {
-                if (manip_task_execution::solveIk(lift, tilts[j], 0.0, q_lift)) {
-                    tilt_final = t;
-                    tilt_pre = tilts[j];
-                    target_cmd = cmd;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     /// Resolve a escada de inclinacao para um ponto do TCP E a pre-pose
     /// `pre_lift` acima dele (mesma inclinacao nas duas).
     static bool solveLadderWithLift(
@@ -4782,178 +3956,19 @@ private:
         return obs;
     }
 
-    enum class RegraspResult { kHolding, kNotGrabbed, kMoveFailed, kMoveFailedHolding };
 
-    /// Re-pega um cubo ja solto (2026-10-21): TCP no plano da tag dele
-    /// (convencao do pick), dedos nas faces (yaw da tag), fecha e confere o
-    /// esforco da garra (verify_grasp_effort). kNotGrabbed = o cubo continua
-    /// na mesa, garra aberta. kMoveFailedHolding = falhou DEPOIS de fechar
-    /// (o cubo pode estar na garra).
-    RegraspResult regraspCube(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::shared_ptr<MoveGroupInterface> & gripper,
-        const Eigen::Vector3d & cube_p,
-        double cube_yaw,
-        const std::vector<double> & ladder_deg,
-        double pre_lift,
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle,
-        const std::string & stage_prefix)
-    {
-        std::array<double, 5> q_final{};
-        std::array<double, 5> q_lift{};
-        double tilt = 0.0;
-        if (!solveLadderWithLift(cube_p, pre_lift, ladder_deg, q_final, q_lift, tilt)) {
-            RCLCPP_ERROR(
-                get_logger(), "[%s] sem IK para re-pegar o cubo em [%.3f %.3f %.3f].",
-                stage_prefix.c_str(), cube_p.x(), cube_p.y(), cube_p.z());
-            return RegraspResult::kNotGrabbed;
-        }
-        q_final[4] = manip_task_execution::computeWristForCubeYaw(cube_yaw, q_final[0], tilt);
-        q_lift[4] = q_final[4];
-        publishStage(goal_handle, stage_prefix + "_regrasp");
-        speak("Pegando o cubo de volta");
-        if (!motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp pre-pose")) {
-            return RegraspResult::kMoveFailed;
-        }
-        if (!motion_->moveToJoints(arm, q_final, stage_prefix + " regrasp descend")) {
-            return RegraspResult::kMoveFailed;
-        }
-        std::optional<manip_task_execution::GripperEffort::Sample> baseline;
-        if (effort_->enabled()) {
-            baseline = effort_->waitFresh(std::chrono::milliseconds(600));
-        }
-        gripper->setStartStateToCurrentState();
-        gripper->setNamedTarget("gripper_close");
-        if (!motion_->planAndExecute(gripper, stage_prefix + " regrasp close")) {
-            return RegraspResult::kMoveFailed;
-        }
-        if (effort_->enabled()) {
-            if (!baseline) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[%s] sem telemetria de esforco na re-pega - assumindo que peguei.",
-                    stage_prefix.c_str());
-            } else if (!effort_->verifyGrasp(*baseline, stage_prefix + "-REGRASP")) {
-                RCLCPP_WARN(
-                    get_logger(), "[%s] a garra fechou sem o cubo - reabrindo.", stage_prefix.c_str());
-                speak("!Nao consegui pegar o cubo de volta");
-                gripper->setStartStateToCurrentState();
-                gripper->setNamedTarget("gripper_open");
-                (void)motion_->planAndExecute(gripper, stage_prefix + " regrasp reopen");
-                (void)motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp lift (vazio)");
-                return RegraspResult::kNotGrabbed;
-            }
-        }
-        if (!motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp lift")) {
-            return RegraspResult::kMoveFailedHolding;
-        }
-        return RegraspResult::kHolding;
-    }
-
-    enum class DropResult { kDone, kNoIk, kMoveFailed, kGripperFailed, kLiftFailed };
-
-    /// Solta o cubo carregado com o TCP em `target` e os dedos no yaw da tag
-    /// alvo (2026-10-21): pre-pose `pre_lift` acima, descida vertical, abre a
-    /// garra, sobe de volta. Marca cube_left_on_table_ (ate' alguem re-pegar/aceitar).
-    /// kLiftFailed = soltou mas nao subiu. `fk_err_xy` = erro XY do TCP por
-    /// FK na soltura (< 0 sem estado); `fk_actual` = onde a ponta parou.
-    /// `tilt_comp` soma a compensacao de inclinacao em z (quina baixa do cubo
-    /// mantem a folga nominal); `mixed_pre_tilt` deixa a pre-pose numa
-    /// inclinacao maior que a descida final (ver solveDropLadder).
-    DropResult dropCubeAt(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::shared_ptr<MoveGroupInterface> & gripper,
-        const Eigen::Vector3d & target,
-        double finger_yaw,
-        const std::optional<double> & finger_yaw_now,
-        const std::vector<double> & ladder_deg,
-        double pre_lift,
-        bool tilt_comp,
-        bool mixed_pre_tilt,
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle,
-        const std::string & stage,
-        double * fk_err_xy,
-        Eigen::Vector3d * fk_actual,
-        double * tilt_used)
-    {
-        std::array<double, 5> q_final{};
-        std::array<double, 5> q_lift{};
-        double tilt = 0.0;
-        double tilt_pre = 0.0;
-        Eigen::Vector3d cmd = target;
-        if (!solveDropLadder(
-                target, pre_lift, ladder_deg, tilt_comp ? cube_height_m_ : 0.0, cube_height_m_,
-                mixed_pre_tilt, q_final, q_lift, tilt, tilt_pre, cmd))
-        {
-            return DropResult::kNoIk;
-        }
-        q_final[4] = wristForCubeYaw(finger_yaw, q_final[0], tilt, finger_yaw_now);
-        q_lift[4] = wristForCubeYaw(finger_yaw, q_lift[0], tilt_pre, finger_yaw_now);
-        if (tilt_used) {
-            *tilt_used = tilt;
-        }
-        RCLCPP_INFO(
-            get_logger(),
-            "[%s] soltar em [%.3f %.3f %.3f] (compensacao de inclinacao %+.1f mm) dedos "
-            "yaw=%.3f, final a %.0f graus, pre-pose a %.0f graus -> pre j "
-            "[%.3f %.3f %.3f %.3f %.3f], final j [%.3f %.3f %.3f %.3f %.3f]",
-            stage.c_str(), cmd.x(), cmd.y(), cmd.z(), (cmd.z() - target.z()) * 1000.0,
-            finger_yaw, tilt * 180.0 / M_PI, tilt_pre * 180.0 / M_PI,
-            q_lift[0], q_lift[1], q_lift[2], q_lift[3], q_lift[4],
-            q_final[0], q_final[1], q_final[2], q_final[3], q_final[4]);
-        publishStage(goal_handle, stage);
-        stack_arm_moved_ = true;
-        if (!motion_->moveToJoints(arm, q_lift, stage + " pre-pose")) {
-            return DropResult::kMoveFailed;
-        }
-        if (!motion_->moveToJoints(arm, q_final, stage + " descend")) {
-            return DropResult::kMoveFailed;
-        }
-        Eigen::Vector3d actual = cmd;
-        const double err3d = tcpErrorByFk(arm, cmd, &actual);
-        if (fk_actual) {
-            *fk_actual = actual;
-        }
-        if (fk_err_xy) {
-            *fk_err_xy = err3d < 0.0 ? -1.0 : std::hypot(actual.x() - cmd.x(), actual.y() - cmd.y());
-        }
-        if (err3d >= 0.0) {
-            RCLCPP_INFO(
-                get_logger(), "[%s] FK na soltura: erro 3D %.1f mm, XY %.1f mm (informativo).",
-                stage.c_str(), err3d * 1000.0,
-                std::hypot(actual.x() - cmd.x(), actual.y() - cmd.y()) * 1000.0);
-        }
-        gripper->setStartStateToCurrentState();
-        // 2026-11-17 (pedido do operador): na ENTREGA nunca gripper_full_open,
-        // so' gripper_open (os dedos largos esbarram nos vizinhos).
-        gripper->setNamedTarget("gripper_open");
-        if (!motion_->planAndExecute(gripper, stage + " open gripper")) {
-            return DropResult::kGripperFailed;
-        }
-        cube_left_on_table_ = true;
-        if (!sleepInterruptibly(std::chrono::milliseconds(std::max(0, stack_settle_ms_) / 2))) {
-            return DropResult::kLiftFailed;
-        }
-        if (!motion_->moveToJoints(arm, q_lift, stage + " lift after release")) {
-            return DropResult::kLiftFailed;
-        }
-        return DropResult::kDone;
-    }
 
     // =====================================================================
     // VERIFICACAO APOS SOLTAR NA PILHA / TAG DE REFERENCIA (2026-10-21).
     // Chamada pelo runPlaceCycle depois de abrir a garra e subir: olha a tag
     // do cubo solto de cima (observePlacedCube); (x, y) deve bater com a base
-    // e z com base + cubo (stack_verify_*_tolerance_m). Fora: re-pega
-    // (regraspCube), corrige pelo erro medido e solta UMA vez mais. Em
-    // qualquer caso a memoria de slots e' regravada com a posicao VISTA do
-    // topo (cadeia 'stack:' usada pela memoria da pilha e pelo nivel).
-    // Melhor esforco: so' reprova a entrega se o cubo puder ter ficado na
-    // garra (devolve false -> falha_com_bloco_na_garra).
+    // e z com base + cubo (stack_verify_*_tolerance_m). So' mede (a re-pega,
+    // desligada desde 03/11, saiu na limpeza de 2026-12-02): a memoria de
+    // slots e' regravada com a posicao VISTA do topo (cadeia 'stack:' usada
+    // pela memoria da pilha e pelo nivel). Nunca reprova a entrega.
     // =====================================================================
-    bool verifyAndCorrectStackedCube(
+    void verifyStackedCube(
         const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::shared_ptr<MoveGroupInterface> & gripper,
         const std::string & cube_frame,
         const std::string & ws,
         const std::shared_ptr<GoalHandlePlaceTag> & goal_handle)
@@ -4961,13 +3976,12 @@ private:
         using manip_task_execution::PlacementDecision;
         const PostReleaseCheck chk = *post_release_check_;
         const std::string tag = isReferenceKind(chk.kind) ? "REF" : "STACK";
-        const std::optional<double> finger_yaw_now = currentFingerYaw(arm);
 
         CubeObservation obs = observePlacedCube(
             arm, cube_frame, chk.expected_top, chk.yaw, stack_tilt_ladder_deg_, goal_handle,
             "stack_verifying");
         if (cancellationRequested()) {
-            return true;
+            return;
         }
         manip_task_execution::PlacementObservation po;
         po.seen = obs.seen;
@@ -4996,139 +4010,24 @@ private:
             manip_task_execution::placementDecisionName(decision));
 
         Eigen::Vector3d cube_p = obs.seen ? obs.p : chk.expected_top;
-        // O cubo visto esta SOBRE a base? Falso = caiu/tombou: a memoria
-        // guarda a posicao como obstaculo ('stack_caiu:'), nao como pilha.
-        bool on_pile = true;
-        const auto off_pile = [&](double z) {
-                return z < chk.expected_top.z() - cube_height_m_ / 2.0;
-            };
         if (decision == PlacementDecision::kAcceptUnverified) {
             RCLCPP_WARN(
                 get_logger(), "[%s] pilha nao verificada (tag do cubo nao vista) - memoria com o z esperado.",
                 tag.c_str());
         }
-        if (decision == PlacementDecision::kRetry && !stack_verify_correct_) {
-            // 2026-11-03: sem re-pega (ver stack_verify_correct). O z lido
-            // nao e' confiavel, entao a memoria fica com o z esperado.
+        if (decision == PlacementDecision::kRetry) {
+            // 2026-11-03: sem re-pega (2026-12-02: a re-pega da pilha, desligada desde
+            // entao, saiu na limpeza). O z lido nao e' confiavel: memoria com o esperado.
             RCLCPP_WARN(
                 get_logger(),
-                "[%s] leitura fora da tolerancia (dxy=%.1f mm, dz=%+.1f mm), mas nao mexo na pilha "
-                "(stack_verify_correct=false).",
+                "[%s] leitura fora da tolerancia (dxy=%.1f mm, dz=%+.1f mm), mas nao mexo na pilha.",
                 tag.c_str(), po.err_xy_m * 1000.0, po.err_z_m * 1000.0);
             cube_p = Eigen::Vector3d(obs.p.x(), obs.p.y(), chk.expected_top.z());
-        } else if (decision == PlacementDecision::kRetry) {
-            // Rodada 2: a re-pega tem PISO (topo esperado - cubo - tol: o cubo
-            // pode no maximo ter caido um nivel) e a correcao xy so' vale com
-            // o cubo SOBRE a base; tombado/caido volta ao alvo original.
-            using manip_task_execution::PileFix;
-            const double floor_z = manip_task_execution::pileRegraspFloorZ(
-                chk.expected_top.z(), cube_height_m_, stack_verify_z_tolerance_m_);
-            const PileFix fix = manip_task_execution::pileFixFor(
-                obs.p.z(), chk.expected_top.z(), cube_height_m_, stack_verify_z_tolerance_m_);
-            RCLCPP_INFO(
-                get_logger(), "[%s] cubo visto z=%.4f (topo esperado %.4f, piso de re-pega %.4f): %s",
-                tag.c_str(), obs.p.z(), chk.expected_top.z(), floor_z,
-                manip_task_execution::pileFixName(fix));
-            on_pile = !off_pile(obs.p.z());
-            if (fix == PileFix::kLeave) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[%s] cubo %.1f mm abaixo do piso de re-pega - caiu da pilha; nao desco ate' la, "
-                    "fica onde esta.",
-                    tag.c_str(), (floor_z - obs.p.z()) * 1000.0);
-                speak("!O bloco caiu da pilha, vou deixar onde esta");
-            } else {
-                publishStage(goal_handle, "stack_recorrect");
-                speak("O bloco ficou fora do lugar, vou ajeitar");
-                Eigen::Vector3d grasp_p = obs.p;
-                grasp_p.z() = std::max(obs.p.z(), floor_z);
-                const RegraspResult rr = regraspCube(
-                    arm, gripper, grasp_p, obs.yaw, stack_tilt_ladder_deg_, stack_pre_lift_m_,
-                    goal_handle, isReferenceKind(chk.kind) ? "ref" : "stack");
-                if (rr == RegraspResult::kMoveFailedHolding) {
-                    RCLCPP_ERROR(get_logger(), "[%s] falha apos fechar a garra na re-pega - o cubo pode estar na garra.", tag.c_str());
-                    return false;
-                }
-                if (rr == RegraspResult::kHolding) {
-                    Eigen::Vector3d target2 = chk.tcp_target;
-                    if (fix == PileFix::kCorrectXy) {
-                        Eigen::Vector2d err(obs.p.x() - chk.expected_top.x(), obs.p.y() - chk.expected_top.y());
-                        const double n = err.norm();
-                        if (n > kPileCorrectionMaxM && n > 0.0) {
-                            err *= kPileCorrectionMaxM / n;
-                        }
-                        target2 -= Eigen::Vector3d(err.x(), err.y(), 0.0);
-                        RCLCPP_INFO(
-                            get_logger(), "[%s] correcao xy (%+.1f %+.1f) mm sobre o alvo original.",
-                            tag.c_str(), -err.x() * 1000.0, -err.y() * 1000.0);
-                    } else {
-                        RCLCPP_INFO(
-                            get_logger(),
-                            "[%s] cubo tinha saido da base (dz=%+.1f mm): solto de novo no alvo original, "
-                            "sem correcao.",
-                            tag.c_str(), (obs.p.z() - chk.expected_top.z()) * 1000.0);
-                    }
-                    const bool comp = isReferenceKind(chk.kind);
-                    double fk_err_xy = -1.0;
-                    Eigen::Vector3d fk_actual = target2;
-                    DropResult dr = dropCubeAt(
-                        arm, gripper, target2, chk.yaw, finger_yaw_now, stack_tilt_ladder_deg_,
-                        stack_pre_lift_m_, comp, false, goal_handle, "stack_recorrect_drop",
-                        &fk_err_xy, &fk_actual, nullptr);
-                    if (dr == DropResult::kNoIk && fix == PileFix::kCorrectXy) {
-                        RCLCPP_WARN(get_logger(), "[%s] sem IK no alvo corrigido - soltando no alvo original.", tag.c_str());
-                        target2 = chk.tcp_target;
-                        dr = dropCubeAt(
-                            arm, gripper, target2, chk.yaw, finger_yaw_now, stack_tilt_ladder_deg_,
-                            stack_pre_lift_m_, comp, false, goal_handle, "stack_recorrect_drop",
-                            &fk_err_xy, &fk_actual, nullptr);
-                    }
-                    if (dr == DropResult::kNoIk || dr == DropResult::kMoveFailed ||
-                        dr == DropResult::kGripperFailed)
-                    {
-                        RCLCPP_ERROR(
-                            get_logger(), "[%s] nao consegui soltar o cubo de novo - pode ter ficado na garra.",
-                            tag.c_str());
-                        cube_left_on_table_ = false;
-                        return false;
-                    }
-                    cube_left_on_table_ = false;
-                    const CubeObservation obs2 = observePlacedCube(
-                        arm, cube_frame, chk.expected_top, chk.yaw, stack_tilt_ladder_deg_, goal_handle,
-                        "stack_verifying_2");
-                    if (obs2.seen) {
-                        cube_p = obs2.p;
-                        on_pile = !off_pile(obs2.p.z());
-                        const double dxy = std::hypot(
-                            obs2.p.x() - chk.expected_top.x(), obs2.p.y() - chk.expected_top.y());
-                        RCLCPP_INFO(
-                            get_logger(), "[%s] apos a correcao: dxy=%.1f mm, dz=%+.1f mm (%s).",
-                            tag.c_str(), dxy * 1000.0, (obs2.p.z() - chk.expected_top.z()) * 1000.0,
-                            !on_pile ? "caiu da pilha de novo - fica" :
-                            dxy <= stack_verify_xy_tolerance_m_ ? "ok" : "ainda fora, aceito com aviso");
-                    } else {
-                        // TCP -> centro do cubo: desfaz a correcao da escadinha.
-                        cube_p = Eigen::Vector3d(
-                            target2.x() + chk.expected_top.x() - chk.tcp_target.x(),
-                            target2.y() + chk.expected_top.y() - chk.tcp_target.y(),
-                            chk.expected_top.z());
-                        on_pile = true;
-                        RCLCPP_WARN(get_logger(), "[%s] cubo nao visto apos a correcao - memoria com o esperado.", tag.c_str());
-                    }
-                } else {
-                    RCLCPP_WARN(get_logger(), "[%s] nao re-peguei o cubo - fica como esta.", tag.c_str());
-                }
-            }
         }
 
         // Memoria: topo VISTO (ou esperado) do cubo, para o proximo nivel.
-        // Cubo fora da base: registro 'stack_caiu:' (obstaculo, nao conta na
-        // cadeia da pilha).
         if (last_slot_decision_) {
             last_slot_decision_->cube_p = cube_p;
-            if (!on_pile) {
-                last_slot_decision_->slot = "stack_caiu:" + chk.base_frame;
-            }
             if (slot_memory_enabled_ && !cube_frame.empty()) {
                 std::size_t removed = 0;
                 std::string err;
@@ -5136,7 +4035,6 @@ private:
             }
             recordSlotUsed(arm, ws, cube_frame);
         }
-        return true;
     }
 
     // =====================================================================
@@ -5273,7 +4171,6 @@ private:
                 get_logger(), "[CONTAINER] usando a leitura de garra vazia de %s.", frame.c_str());
         } else {
         publishStage(goal_handle, "container_detecting");
-        speak("~Procurando o container " + cor);
         tags_->waitForCameraStream("PLACE");
 
         const auto detect_timeout = std::chrono::milliseconds(
@@ -5457,7 +4354,6 @@ private:
             return StackOutcome::kOk;
         }
         publishStage(goal_handle, "container_approach");
-        speak("~Levando o bloco para o container " + cor);
         container_arm_moved_ = true;
         // Pedido do operador (25/08): so' descer depois que as outras juntas
         // estao certas. 1) base e punho (j1, j4, j5) com o braco na altura
@@ -5515,8 +4411,7 @@ private:
     bool tryUnreachableBailout(
         const std::shared_ptr<GoalHandlePlaceTag> & goal_handle,
         const std::vector<double> & tilt_ladder_deg,
-        const std::string & log_tag,
-        const std::string & spoken_prefix)
+        const std::string & log_tag)
     {
         const bool final_attempt = goal_handle->get_goal()->final_attempt;
         if (!unreachable_bailout_enabled_ || final_attempt) {
@@ -5576,9 +4471,6 @@ private:
             (shift.shift_m > 0.0 ? "esquerda" : "direita"),
             shift.shifted_target.x(), shift.shifted_target.y(), shift.shifted_target.z(),
             shift.tilt_rad * 180.0 / M_PI);
-        speak(
-            spoken_prefix + " esta fora do meu alcance" +
-            (shift.shift_m != 0.0 ? ", vou precisar me mover" : ""));
         return true;
     }
 
@@ -5620,7 +4512,7 @@ private:
                     }
                     if (out == StackOutcome::kUnreachable &&
                         tryUnreachableBailout(
-                            goal_handle, std::vector<double>{}, "PP", "O encaixe"))
+                            goal_handle, std::vector<double>{}, "PP"))
                     {
                         return false;
                     }
@@ -5638,7 +4530,6 @@ private:
                         get_logger(),
                         "[PP] nao soltei em %s (%s) - devolvendo o bloco ao container de bordo.",
                         goal->stack_on.c_str(), last_place_failure_reason_.c_str());
-                    speak("Nao consegui chegar no encaixe, vou guardar o bloco de volta");
                     return false;
                 } else {
                     if (kind == manip_task_execution::StackTargetKind::kReference) {
@@ -5656,8 +4547,7 @@ private:
                     // de mover — sai cedo, sem fallback de mesa e sem soltar.
                     if (out == StackOutcome::kUnreachable &&
                         tryUnreachableBailout(
-                            goal_handle, stack_tilt_ladder_deg_, "STACK",
-                            "O bloco base esta fora do meu alcance"))
+                            goal_handle, stack_tilt_ladder_deg_, "STACK"))
                     {
                         return false;
                     }
@@ -5687,7 +4577,6 @@ private:
                             "sugestao 0).",
                             goal->ws.c_str(), goal->stack_on.c_str(),
                             last_place_failure_reason_.c_str());
-                        speak("Nao achei a marca da pilha, vou guardar o bloco de volta");
                         return false;
                     }
                     if (out == StackOutcome::kMoveFailed || !stack_fallback_to_table_) {
@@ -5701,7 +4590,6 @@ private:
                         goal->stack_on.c_str(),
                         out == StackOutcome::kBaseNotSeen ? "base nao vista" : "sem IK/chegada",
                         table_pose.c_str());
-                    speak("!Nao consegui empilhar, vou soltar na mesa");
                     // Volta a pegar_obj antes do caminho normal (o braco pode
                     // estar em tag_direita/esquerda ou na pre-pose).
                     arm->setStartStateToCurrentState();
@@ -5747,8 +4635,7 @@ private:
                     // x=+0,20 m caia na mesa em silencio).
                     if (out == StackOutcome::kUnreachable &&
                         tryUnreachableBailout(
-                            goal_handle, container_tilt_ladder_deg_, "CONTAINER",
-                            "O container " + cor + " esta fora do meu alcance"))
+                            goal_handle, container_tilt_ladder_deg_, "CONTAINER"))
                     {
                         return false;
                     }
@@ -5763,10 +4650,6 @@ private:
                         cor.c_str(),
                         out == StackOutcome::kBaseNotSeen ? "nao visto" : "sem IK/chegada",
                         table_pose.c_str());
-                    speak(
-                        out == StackOutcome::kBaseNotSeen
-                            ? "Nao vi o container " + cor + ", vou soltar na mesa"
-                            : "Nao consegui chegar no container " + cor + ", vou soltar na mesa");
                     if (container_arm_moved_) {
                         arm->setStartStateToCurrentState();
                         arm->setEndEffectorLink("tcp");
@@ -5787,7 +4670,6 @@ private:
         if (!isTfPlaceTarget(table_pose)) {
             if (isShelfPlaceTarget(table_pose)) {
                 publishStage(goal_handle, "shelf_waypoint");
-                speak("~Passando pela pose da prateleira");
                 if (!goToShelfWaypoint(arm, "place shelf waypoint before " + table_pose)) {
                     RCLCPP_ERROR(
                         get_logger(),
@@ -5798,69 +4680,49 @@ private:
                 }
             }
 
-            // Mesa comum de uma WS: escolha de slot por camera (2026-08-21).
-            // Fora da guarda (shelf, goal sem ws, slot explicito, flag
-            // off) segue byte a byte o caminho legado abaixo.
+            // Mesa comum de uma WS: superficie livre pela camera (2026-10-19). Sem
+            // entrega por ela, a pose fixa da mesa (2026-12-02, limpeza: a escolha
+            // de slot por camera de 2026-08-21, que ficava no meio, saiu).
             {
                 const auto goal = goal_handle->get_goal();
                 std::string why;
-                if (slotSelectionApplies(table_pose, goal->ws, &why)) {
-                    // SUPERFICIE LIVRE (2026-10-19): camera + regras do
-                    // rulebook antes das poses fixas. Qualquer saida sem
-                    // entrega que nao seja falha de movimento cai nas poses
-                    // fixas (byte a byte o fluxo de 2026-08-21).
-                    if (surface_place_enabled_) {
-                        const SurfaceOutcome out = placeWithSurfacePlanner(
-                            arm, table_pose, normalizedWs(goal->ws), goal->tag_frame, goal_handle);
-                        if (out == SurfaceOutcome::kOk) {
-                            return true;
-                        }
-                        if (out == SurfaceOutcome::kMoveFailed) {
+                if (surface_place_enabled_ && slotSelectionApplies(table_pose, goal->ws, &why)) {
+                    const SurfaceOutcome out = placeWithSurfacePlanner(
+                        arm, table_pose, normalizedWs(goal->ws), goal->tag_frame, goal_handle);
+                    if (out == SurfaceOutcome::kOk) {
+                        return true;
+                    }
+                    if (out == SurfaceOutcome::kMoveFailed) {
+                        last_place_failure_reason_ = "superficie_falhou";
+                        return false;
+                    }
+                    if (out == SurfaceOutcome::kUnreachable &&
+                        tryUnreachableBailout(goal_handle, surface_tilt_ladder_deg_, "SUPERFICIE"))
+                    {
+                        return false;
+                    }
+                    RCLCPP_WARN(
+                        get_logger(),
+                        "[SUPERFICIE] sem entrega pela superficie (%s) — vou para a pose fixa '%s'.",
+                        surfaceFailReason(out).c_str(), table_pose.c_str());
+                    if (surface_arm_moved_) {
+                        publishStage(goal_handle, "surface_return_pegar_obj");
+                        arm->setStartStateToCurrentState();
+                        arm->setEndEffectorLink("tcp");
+                        arm->setNamedTarget("pegar_obj");
+                        if (!motion_->planAndExecute(arm, "surface fallback return pegar_obj")) {
                             last_place_failure_reason_ = "superficie_falhou";
                             return false;
                         }
-                        if (out == SurfaceOutcome::kUnreachable &&
-                            tryUnreachableBailout(
-                                goal_handle, surface_tilt_ladder_deg_, "SUPERFICIE",
-                                "O lugar livre na mesa"))
-                        {
-                            return false;
-                        }
-                        if (!surface_fallback_legacy_slots_) {
-                            last_place_failure_reason_ = surfaceFailReason(out);
-                            return false;
-                        }
-                        RCLCPP_WARN(
-                            get_logger(),
-                            "[SUPERFICIE] sem entrega pela superficie (%s) — caindo nas poses "
-                            "fixas da mesa (%s).",
-                            surfaceFailReason(out).c_str(), table_pose.c_str());
-                        if (out != SurfaceOutcome::kNotAvailable) {
-                            speak("Vou usar as posicoes fixas da mesa");
-                        }
-                        if (surface_arm_moved_) {
-                            publishStage(goal_handle, "surface_return_pegar_obj");
-                            arm->setStartStateToCurrentState();
-                            arm->setEndEffectorLink("tcp");
-                            arm->setNamedTarget("pegar_obj");
-                            if (!motion_->planAndExecute(arm, "surface fallback return pegar_obj")) {
-                                last_place_failure_reason_ = "superficie_falhou";
-                                return false;
-                            }
-                            surface_arm_moved_ = false;
-                        }
+                        surface_arm_moved_ = false;
                     }
-                    return placeWithSlotSelection(
-                        arm, table_pose, normalizedWs(goal->ws), goal->tag_frame, goal_handle);
-                }
-                if (!isShelfPlaceTarget(table_pose)) {
+                } else if (!isShelfPlaceTarget(table_pose)) {
                     RCLCPP_INFO(
-                        get_logger(), "[SLOT] pose unica legada '%s' (%s).",
-                        table_pose.c_str(), why.c_str());
+                        get_logger(), "[SLOT] pose fixa '%s' (%s).", table_pose.c_str(),
+                        surface_place_enabled_ ? why.c_str() : "surface_place_enabled=false");
                 }
             }
 
-            speak("~Indo para a pose de entrega " + spokenTargetName(table_pose));
             if (!isShelfPlaceTarget(table_pose)) {
                 // Mesa comum (pose unica): j2 por ultimo, como nos slots.
                 std::array<double, 5> q{};
@@ -5878,7 +4740,6 @@ private:
         }
 
         publishStage(goal_handle, "detecting_place_tag");
-        speak("~Procurando o alvo de entrega " + spokenTargetName(table_pose));
         tags_->waitForCameraStream("PLACE");
 
         // 2026-08-17: TODO o fluxo TF do place roda no frame da base do
@@ -5893,12 +4754,10 @@ private:
                 std::chrono::milliseconds(5000),
                 std::chrono::milliseconds(200),
                 "place detect " + table_pose)) {
-            speak("!Nao encontrei o alvo de entrega " + spokenTargetName(table_pose));
             return false;
         }
 
         publishStage(goal_handle, "place_pre_approach");
-        speak("~Alvo visto, ajustando a aproximacao");
 
         constexpr double kTagXNearZero = 0.1;
         const double tag_x = target_tf.transform.translation.x;
@@ -5940,7 +4799,6 @@ private:
                 std::chrono::milliseconds(3000),
                 std::chrono::milliseconds(200),
                 "place final " + table_pose)) {
-            speak("Perdi o alvo antes da aproximacao final");
             return false;
         }
 
@@ -6066,7 +4924,6 @@ private:
         stack_arm_moved_ = false;
         container_arm_moved_ = false;
         surface_arm_moved_ = false;
-        cube_left_on_table_ = false;
         post_release_check_.reset();
 
         auto result =
@@ -6117,7 +4974,6 @@ private:
                 result->message = message;
                 fill_reach_fields(true);
                 publishStage(goal_handle, "skipped_missing_container_tag");
-                speak("!Esse bloco nao esta no container, vou para a proxima");
                 execution_guard.release();
                 goal_handle->succeed(result);
             };
@@ -6132,12 +4988,8 @@ private:
         reloadSlotParameters();
         reloadSurfaceParameters();
         pegar_obj_arrival_time_.reset();
-        early_obstacles_.clear();
         last_slot_decision_.reset();
         container_plane_z_.reset();
-        speak(
-            "Iniciando a rotina de entregar a " +
-            spokenTargetName(goal->tag_frame));
 
         // Auditoria 2026-08-07, item 1.2: resolver o container ANTES de
         // construir os MoveGroupInterfaces — o caminho de skip deixa de pagar
@@ -6160,7 +5012,6 @@ private:
             finish_failure(result->message);
             return;
         }
-        speak("~Objeto localizado no " + spokenTargetName(container_pose));
 
         auto arm = motion_->interfaceFor("arm");
         auto gripper = motion_->interfaceFor("gripper");
@@ -6195,21 +5046,6 @@ private:
         // portas genericas de plan/execute viram "ik_ou_execucao_falhou".
         if (!success && last_place_failure_reason_.empty()) {
             last_place_failure_reason_ = "ik_ou_execucao_falhou";
-        }
-        // 2026-10-21: o cubo saiu da garra e ficou na mesa (correcao da
-        // pilha): a entrega falhou, mas o container de bordo esta vazio de
-        // fato - sem isto o proximo pick deste bloco iria procura-lo no pote.
-        if (!success && cube_left_on_table_) {
-            std::string err;
-            if (container_state_store_->setEmpty(container_pose, &err)) {
-                RCLCPP_WARN(
-                    get_logger(), "[PLACE] cubo ficou na mesa - %s marcado vazio.",
-                    container_pose.c_str());
-            } else {
-                RCLCPP_ERROR(
-                    get_logger(), "[PLACE] cubo na mesa e nao consegui marcar %s vazio: %s",
-                    container_pose.c_str(), err.c_str());
-            }
         }
         // Fila de alcance (2026-08-28): saida cedo (alvo visto, sem IK, ainda
         // nao e a tentativa final, cubo ja devolvido ao container de bordo) —
@@ -6285,7 +5121,6 @@ private:
         if (result->success)
         {
             publishStage(goal_handle, "done");
-            speak("!Entreguei o bloco");
             execution_guard.release();
             goal_handle->succeed(result);
         }
@@ -6309,7 +5144,6 @@ private:
         }
         else
         {
-            speak("!Nao consegui entregar o bloco");
             finish_failure(result->message);
         }
     }
@@ -6335,7 +5169,6 @@ private:
             get_logger(),
             "[PLACE] alvo fora de alcance — devolvendo o bloco ao %s (yaml continua occupied).",
             container_pose.c_str());
-        speak("Devolvendo o bloco ao " + spokenTargetName(container_pose));
         arm->setMaxAccelerationScalingFactor(1.0);
 
         if (container_arm_moved_ || stack_arm_moved_ || surface_arm_moved_) {
@@ -6435,39 +5268,6 @@ private:
         const auto goal = goal_handle->get_goal();
         const std::string place_ws = normalizedWs(goal->ws);
 
-        // Opcional (decisao do operador 2026-08-21): olhar a mesa de GARRA
-        // VAZIA antes de ir ao container, para o caso de o bloco carregado
-        // ocluir tags em pegar_obj. Custa um movimento extra; falha aqui
-        // nao reprova nada.
-        {
-            std::string why;
-            if (slot_observe_empty_gripper_first_ &&
-                slotSelectionApplies(table_pose, goal->ws, &why))
-            {
-                publishStage(goal_handle, "going_observe_pose");
-                arm->setStartStateToCurrentState();
-                arm->setEndEffectorLink("tcp");
-                arm->setNamedTarget("pegar_obj");
-                if (motion_->planAndExecute(arm, "go pegar_obj (observar mesa)")) {
-                    std::string enum_error;
-                    const auto candidates = enumerateTableSlots(arm, table_pose, &enum_error);
-                    if (!candidates.empty()) {
-                        const rclcpp::Time arrival = this->get_clock()->now();
-                        if (!observeTableObstacles(
-                                goal->tag_frame, candidates.front().p, arrival, early_obstacles_))
-                        {
-                            return false;  // cancelado
-                        }
-                        RCLCPP_INFO(
-                            get_logger(), "[SLOT] observacao de garra vazia: %zu obstaculo(s).",
-                            early_obstacles_.size());
-                    }
-                } else {
-                    RCLCPP_WARN(get_logger(), "[SLOT] nao cheguei a pegar_obj para observar — seguindo sem.");
-                }
-            }
-        }
-
         // 2026-11-03: EMPILHAR - olha a base da pilha de garra vazia antes
         // de ir ao container (preObserveStackBase). Mesmos casos que chegam
         // ao placeStackedOnFrame com leitura de camera: nao vale para prateleira.
@@ -6512,7 +5312,6 @@ private:
         {
             const std::string cor = containerColorPt(goal->container_color);
             publishStage(goal_handle, "container_pre_observe");
-            speak("~Olhando o container " + cor + " antes de pegar o bloco");
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pegar_obj");
@@ -6525,8 +5324,7 @@ private:
                 }
                 if (out == StackOutcome::kUnreachable &&
                     tryUnreachableBailout(
-                        goal_handle, container_tilt_ladder_deg_, "CONTAINER",
-                        "O container " + cor + " esta fora do meu alcance"))
+                        goal_handle, container_tilt_ladder_deg_, "CONTAINER"))
                 {
                     return false;  // bloco continua no container de bordo
                 }
@@ -6573,16 +5371,6 @@ private:
             return false;
         }
 
-        std::optional<manip_task_execution::GripperEffort::Sample> effort_before_close;
-        if (effort_->enabled() && verify_container_grasp_) {
-            effort_before_close = effort_->waitFresh(
-                std::chrono::milliseconds(600));
-            if (!effort_before_close) {
-                last_place_failure_reason_ = "sem_telemetria_garra";
-                speak("!Falha: sem leitura de forca da garra");
-                return false;
-            }
-        }
 
         publishStage(goal_handle, "closing_gripper");
         gripper->setStartStateToCurrentState();
@@ -6592,21 +5380,6 @@ private:
             return false;
         }
 
-        // Item 2.4: garra fechou no VAZIO dentro do container? Reabrir e
-        // falhar com causa distinta — sem sucesso fantasma e sem setEmpty.
-        if (effort_->enabled() && verify_container_grasp_) {
-            publishStage(goal_handle, "verifying_grasp");
-            speak("~Conferindo o bloco pela garra");
-            if (!effort_->verifyGrasp(*effort_before_close, "PLACE")) {
-                last_place_failure_reason_ = "garra_vazia_no_container";
-                speak("!Falha: a garra nao achou o bloco no container");
-                gripper->setStartStateToCurrentState();
-                gripper->setNamedTarget("gripper_open");
-                (void)motion_->planAndExecute(gripper, "reopen after empty container grasp");
-                return false;
-            }
-            speak("!Bloco na garra");
-        }
 
         publishStage(goal_handle, "returning_pre_container");
         arm->setStartStateToCurrentState();
@@ -6736,7 +5509,6 @@ private:
                             get_logger(),
                             "[CONTAINER] a garra pegou o bloco de volta ao fechar — reabrindo e "
                             "saindo com a garra aberta.");
-                        speak("Peguei o bloco de volta, vou soltar de novo");
                         gripper->setStartStateToCurrentState();
                         gripper->setNamedTarget("gripper_open");
                         (void)motion_->planAndExecute(gripper, "reopen after regrasp in container");
@@ -6758,7 +5530,6 @@ private:
                         get_logger(),
                         "Entrega no container concluida mas o retorno a pegar_obj falhou — "
                         "braco pode estar estendido sobre a mesa.");
-                    speak("!Entreguei, mas nao consegui recolher o braco");
                 }
                 return true;
             }
@@ -6785,16 +5556,10 @@ private:
         }
 
         // 2026-10-21: verificacao apos soltar na pilha/referencia - le a tag
-        // do cubo solto de cima; fora da tolerancia, re-pega e corrige UMA
-        // vez. So' reprova se o cubo puder ter ficado na garra.
+        // do cubo solto de cima e grava onde ele ficou (so' mede).
         if (post_release_check_ && stack_verify_after_release_) {
-            const bool ok = verifyAndCorrectStackedCube(
-                arm, gripper, goal->tag_frame, place_ws, goal_handle);
+            verifyStackedCube(arm, goal->tag_frame, place_ws, goal_handle);
             post_release_check_.reset();
-            if (!ok) {
-                last_place_failure_reason_ = "falha_com_bloco_na_garra";
-                return false;
-            }
         }
 
         // Caminho inverso na prateleira (pedido do operador 2026-08-17):
@@ -6811,7 +5576,6 @@ private:
                     "Entrega concluida mas o retorno ao waypoint %s falhou — "
                     "braco pode estar estendido sobre a prateleira.",
                     kShelfWaypointPose);
-                speak("!Entreguei, mas nao consegui recolher o braco");
                 return true;
             }
             // 2026-11-28 (operador: "quando ele volta do pirocao ele esta indo muito
@@ -6849,7 +5613,6 @@ private:
                 get_logger(),
                 "Entrega concluida mas o retorno a pegar_obj falhou — braco "
                 "pode estar estendido sobre a mesa.");
-            speak("!Entreguei, mas nao consegui recolher o braco");
         }
 
         return true;

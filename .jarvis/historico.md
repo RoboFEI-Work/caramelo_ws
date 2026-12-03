@@ -670,3 +670,19 @@ Fontes: transcrições em `~/.claude/projects/-home-robofei-work-caramelo-ws/` (
 - pick 4.240 -> 3.439 linhas; place 7.874 -> ~6.870. As 5 variantes moveToJointTarget*Joint* viraram 2 funcoes.
 - Verificado: build sem warnings; colcon test manip_task_execution 83 testes ok; bancada mock = linha de base
   IDENTICA (11/11). Nada testado no robo.
+
+## 2026-12-02 — T80 Etapa 2: voz e caminhos legados apagados
+- Voz: pacote manip_audio apagado; speak()/publisher /manip/speech fora do pick, place e GoToWS (sem a pausa do
+  START); amt_sort_node so' loga; launch sem use_audio/speech_*/kokoro/piper/voice_effect; docs atualizados
+  (voz_do_robo.md marcado como historico).
+- Pick: tentativa 3+ pelo MoveIt/pick_ik (moveToTarget, perfis de IK attempt_*, force_table_ik_strategy) apagada:
+  todas as tentativas usam a IK propria com leitura nova da tag. Saem os args attempt_3_* do launch.
+- Place: escolha de slot por camera de 2026-08-21 apagada (superficie -> pose fixa da mesa), com a observacao de
+  garra vazia e os params slot_fallback_*, slot_margin_cap/tie_epsilon/named_pose_error/overlap_refuse/excluded,
+  surface_fallback_legacy_slots, max_pose_error_m (place). Apagados tambem os recursos desligados: re-pega da pilha
+  (stack_verify_correct; a verificacao so' mede), esforco no container (place_verify_container_grasp), parede pelo
+  LiDAR (surface_wall_lidar_enabled). Parametros de MoveIt no cliente (ompl.*, kinematics) apagados (ninguem usava).
+- Tamanho: pick 2.671, place 5.634 linhas. Verificado: build sem warnings; gtests manip_task_execution 83 ok;
+  manip_bt gtests ok; pytest manip_bringup 102 ok; bancada mock = linha de base exceto os 2 cenarios que usavam a
+  escolha legada (agora pose fixa). Bancada de missao run_retry_scenario: 1 falha PRE-EXISTENTE (espera a ordem
+  "place antes de pick" na re-tentativa; o planner mudou isso em 20/11, commit 69472a1). Nada testado no robo.

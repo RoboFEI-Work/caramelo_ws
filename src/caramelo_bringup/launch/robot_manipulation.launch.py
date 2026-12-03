@@ -21,7 +21,6 @@ def generate_launch_description():
     map_name = LaunchConfiguration("map_name")
     use_camera = LaunchConfiguration("use_camera")
     use_apriltag = LaunchConfiguration("use_apriltag")
-    use_audio = LaunchConfiguration("use_audio")
     use_rviz = LaunchConfiguration("use_rviz")
     use_rviz_manip = LaunchConfiguration("use_rviz_manip")
     use_docking = LaunchConfiguration("use_docking")
@@ -102,27 +101,6 @@ def generate_launch_description():
             "use_apriltag",
             default_value="true",
             description="Inicia o apriltag_node no stack de manipulacao",
-        ),
-        DeclareLaunchArgument(
-            "use_audio",
-            # 2026-11-26 (operador): sem voz por padrao; o Kokoro pesa na CPU.
-            default_value="false",
-            description="Inicia o speech_node (voz) no stack de manipulacao",
-        ),
-        DeclareLaunchArgument(
-            "speech_backend",
-            default_value="kokoro",
-            description="Motor de voz: kokoro, piper ou espeak (cai para o proximo se faltar)",
-        ),
-        DeclareLaunchArgument(
-            "kokoro_voice",
-            default_value="pm_alex",
-            description="Voz pt-BR do Kokoro: pm_alex, pm_santa ou pf_dora",
-        ),
-        DeclareLaunchArgument(
-            "voice_effect",
-            default_value="none",
-            description="Efeito na voz: none, dog, dog_deep ou cartoon_dog",
         ),
         DeclareLaunchArgument(
             "use_container_detector",
@@ -281,10 +259,6 @@ def generate_launch_description():
                 "use_mock_hardware": use_mock_hardware,
                 "use_camera": use_camera,
                 "use_apriltag": use_apriltag,
-                "use_audio": use_audio,
-                "speech_backend": LaunchConfiguration("speech_backend"),
-                "kokoro_voice": LaunchConfiguration("kokoro_voice"),
-                "voice_effect": LaunchConfiguration("voice_effect"),
                 "use_container_detector": LaunchConfiguration("use_container_detector"),
                 "container_detector_always_on": LaunchConfiguration("container_detector_always_on"),
                 "use_rviz_manip": use_rviz_manip,

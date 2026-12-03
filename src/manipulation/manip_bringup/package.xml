@@ -21,7 +21,6 @@
   <exec_depend>rviz2</exec_depend>
   <exec_depend>manip_task_execution</exec_depend>
   <exec_depend>my_robot_msgs</exec_depend>
-  <exec_depend>manip_audio</exec_depend>
   <!-- manip_stack.launch.py roda o xacro do robo completo no modo mock -->
   <exec_depend>caramelo_description</exec_depend>
   <!-- perception_gate_node.py -->

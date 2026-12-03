@@ -86,33 +86,9 @@ por HTTP.
 
 ---
 
-## Passo 4 — Voz: Kokoro (principal) e Piper (reserva)
+## Passo 4 — Voz
 
-**Kokoro** (voz natural, default dos launches) — com internet, depois do clone do
-`caramelo_ws` (Passo 6):
-
-```bash
-bash ~/caramelo_ws/src/manipulation/manip_audio/scripts/instalar_kokoro.sh
-```
-
-Cria o venv `~/caramelo_tts_venv` (torch CPU + kokoro, fora do Python do ROS) e baixa o
-modelo (~330 MB). Sem esse venv o `speech_node` cai para o Piper sozinho.
-
-**Piper** (reserva, instalação manual):
-
-```bash
-cd ~
-wget https://github.com/rhasspy/piper/releases/download/v1.2.0/piper_amd64.tar.gz
-tar -xzf piper_amd64.tar.gz      # cria ~/piper/piper
-```
-
-> **Não instale `piper` pelo apt** — esse pacote é um utilitário de mouse gamer, sem
-> relação com TTS.
-
-Os modelos `pt_BR-faber` (default) e `pt_BR-jeff` **já vêm versionados** em
-`src/manipulation/manip_audio/models/`. O `speech_node` procura o executável em
-`~/piper/piper` quando o parâmetro é `auto`, que é o padrão dos launches.
-Detalhes e como testar: [voz_do_robo.md](voz_do_robo.md).
+Nao ha mais: a voz do robo (removida em 2026-12-02 na limpeza pos-competicao; o pacote `manip_audio` saiu do workspace e esta no historico do git).
 
 ---
 

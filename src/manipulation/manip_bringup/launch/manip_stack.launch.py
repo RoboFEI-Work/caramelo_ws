@@ -2,7 +2,7 @@
 #
 # SEMPRE sobe: move_group (com ExecuteTaskSolutionCapability p/ MTC).
 # Opcionais: commander (use_commander, ferramenta de bancada), camera RealSense,
-# AprilTag, voz (Kokoro/Piper/espeak), pick/place MTC, RViz.
+# AprilTag, pick/place, RViz.
 #
 # use_mock_hardware=true: sobe RSP + ros2_control com mock_components NO PC
 # (braco simulado, SEM base mecanum/navegacao). Em modo real (default) o
@@ -39,7 +39,6 @@ def generate_launch_description():
     use_apriltag = LaunchConfiguration("use_apriltag")
     use_perception_gate = LaunchConfiguration("use_perception_gate")
     camera_profile = LaunchConfiguration("camera_profile")
-    use_audio = LaunchConfiguration("use_audio")
     use_pick_place = LaunchConfiguration("use_pick_place")
     use_rviz_manip = LaunchConfiguration("use_rviz_manip")
     use_commander = LaunchConfiguration("use_commander")
@@ -54,7 +53,6 @@ def generate_launch_description():
 
     manip_bringup_share = get_package_share_directory("manip_bringup")
     moveit_config_share = get_package_share_directory("manip_moveit_config")
-    manip_audio_share = get_package_share_directory("manip_audio")
 
     # Estado dos containers e lock do braco: compartilhados entre pick e place.
     container_state_file = os.path.join(
@@ -144,11 +142,6 @@ def generate_launch_description():
                 "tampo. Tambem: ros2 param set /place_action_server surface_place_enabled false"
             ),
         ),
-        DeclareLaunchArgument(
-            "place_surface_wall_lidar",
-            default_value="false",
-            description="Detecta parede ao lado da mesa pelo /scan (opt-in; so acrescenta paredes)",
-        ),
         # --- Composicao ---
         DeclareLaunchArgument(
             "use_mock_hardware",
@@ -193,12 +186,6 @@ def generate_launch_description():
             ),
         ),
         DeclareLaunchArgument(
-            "use_audio",
-            # 2026-11-26 (operador): sem voz por padrao; o Kokoro pesa na CPU.
-            default_value="false",
-            description="Inicia o speech_node (voz em /manip/speech)",
-        ),
-        DeclareLaunchArgument(
             "use_pick_place",
             default_value="true",
             description="Inicia mtc_pick_action_node e mtc_place_action_node",
@@ -221,35 +208,6 @@ def generate_launch_description():
                 "o braco por topico (ros2 topic pub). false na competicao."
             ),
         ),
-        # --- Voz ---
-        DeclareLaunchArgument(
-            "speech_backend",
-            default_value="kokoro",
-            description=(
-                "Motor de voz: kokoro (natural; venv ~/caramelo_tts_venv, ver "
-                "manip_audio/scripts/instalar_kokoro.sh), piper ou espeak. Sem o venv "
-                "o speech_node cai para o piper sozinho."
-            ),
-        ),
-        DeclareLaunchArgument(
-            "kokoro_voice",
-            default_value="pm_alex",
-            description="Voz pt-BR do Kokoro: pm_alex, pm_santa (masc.) ou pf_dora (fem.)",
-        ),
-        DeclareLaunchArgument("piper_executable", default_value="auto"),
-        DeclareLaunchArgument(
-            "piper_model",
-            default_value=os.path.join(
-                manip_audio_share, "models", "pt_BR-faber", "pt_BR-faber-medium.onnx"
-            ),
-            description="Modelo .onnx do Piper (pt_BR-faber ou pt_BR-jeff, em manip_audio/models)",
-        ),
-        DeclareLaunchArgument("speech_player_executable", default_value="auto"),
-        DeclareLaunchArgument(
-            "voice_effect",
-            default_value="none",
-            description="Efeito na voz via ffplay: none, dog, dog_deep ou cartoon_dog",
-        ),
         # --- IK/grasp ---
         DeclareLaunchArgument("verify_grasp_effort", default_value="true"),
         # Erro maximo (m) entre a pose pedida e onde a ponta parou. 0.0 DESLIGA
@@ -264,30 +222,11 @@ def generate_launch_description():
         DeclareLaunchArgument("place_slot_selection", default_value="true"),
         # Folga centro a centro entre o ponto de soltar e cada tag na mesa.
         DeclareLaunchArgument("place_slot_min_clearance_m", default_value="0.07"),
-        # Olhar a mesa de garra vazia (movimento extra) alem de em pegar_obj.
-        DeclareLaunchArgument("place_slot_observe_empty_gripper_first", default_value="false"),
-        # XY livre pela IK custom quando nenhuma pose fixa tem folga. OFF ate
-        # ser validado no robo.
-        DeclareLaunchArgument("place_slot_fallback_free_xy", default_value="false"),
         DeclareLaunchArgument("grasp_min_effort_nm", default_value="0.15"),
         DeclareLaunchArgument("grasp_min_effort_increase_nm", default_value="0.05"),
-        # >= 2 e OBRIGATORIO para o ladder da mesa ter os 3 degraus:
-        # tentativa 1 = IK custom bottom, 2 = IK custom frente,
-        # 3 = MoveIt/pick_ik (ultimo recurso).
+        # Tentativas extras do pick (2026-12-02: todas pela IK propria, com uma
+        # leitura nova da tag; o degrau MoveIt/pick_ik saiu na limpeza).
         DeclareLaunchArgument("grasp_retry_attempts", default_value="2"),
-        # So os attempt_3_* agem (degrau MoveIt/pick_ik da tentativa 3): as
-        # tentativas 1-2 usam a IK custom e nem chamam a IK do MoveIt, e trocar
-        # o kinematics_solver em runtime nao afeta o plugin ja carregado pelo
-        # move_group. Os antigos switch_ik_after_failed_grasp, attempt_1/2_* e
-        # fallback_ik_* eram inertes e foram removidos daqui (o no de pick
-        # continua com os defaults de codigo).
-        DeclareLaunchArgument("attempt_3_ik_solver", default_value="pick_ik/PickIkPlugin"),
-        DeclareLaunchArgument("attempt_3_ik_solve_type", default_value="Distance"),
-        DeclareLaunchArgument("attempt_3_ik_position_only", default_value="false"),
-        DeclareLaunchArgument("attempt_3_ik_position_threshold", default_value="0.010"),
-        DeclareLaunchArgument("attempt_3_ik_orientation_threshold", default_value="0.90"),
-        DeclareLaunchArgument("attempt_3_goal_position_tolerance", default_value="0.010"),
-        DeclareLaunchArgument("attempt_3_goal_orientation_tolerance", default_value="0.80"),
         DeclareLaunchArgument("skip_failed_pick_after_retries", default_value="true"),
         DeclareLaunchArgument("skip_missing_place_tag", default_value="true"),
         # Default TRUE: todo start de stack zera os containers (fluxo real:
@@ -393,18 +332,6 @@ def generate_launch_description():
                 LaunchConfiguration("grasp_min_effort_increase_nm"), value_type=float),
             "grasp_retry_attempts": ParameterValue(
                 LaunchConfiguration("grasp_retry_attempts"), value_type=int),
-            "attempt_3_ik_solver": LaunchConfiguration("attempt_3_ik_solver"),
-            "attempt_3_ik_solve_type": LaunchConfiguration("attempt_3_ik_solve_type"),
-            "attempt_3_ik_position_only": ParameterValue(
-                LaunchConfiguration("attempt_3_ik_position_only"), value_type=bool),
-            "attempt_3_ik_position_threshold": ParameterValue(
-                LaunchConfiguration("attempt_3_ik_position_threshold"), value_type=float),
-            "attempt_3_ik_orientation_threshold": ParameterValue(
-                LaunchConfiguration("attempt_3_ik_orientation_threshold"), value_type=float),
-            "attempt_3_goal_position_tolerance": ParameterValue(
-                LaunchConfiguration("attempt_3_goal_position_tolerance"), value_type=float),
-            "attempt_3_goal_orientation_tolerance": ParameterValue(
-                LaunchConfiguration("attempt_3_goal_orientation_tolerance"), value_type=float),
             "skip_failed_pick_after_retries": ParameterValue(
                 LaunchConfiguration("skip_failed_pick_after_retries"), value_type=bool),
             "container_state_file": container_state_file,
@@ -464,18 +391,10 @@ def generate_launch_description():
                 LaunchConfiguration("place_slot_selection"), value_type=bool),
             "slot_min_clearance_m": ParameterValue(
                 LaunchConfiguration("place_slot_min_clearance_m"), value_type=float),
-            "slot_observe_empty_gripper_first": ParameterValue(
-                LaunchConfiguration("place_slot_observe_empty_gripper_first"), value_type=bool),
-            "slot_fallback_free_xy_enabled": ParameterValue(
-                LaunchConfiguration("place_slot_fallback_free_xy"), value_type=bool),
             "slot_obstacle_tag_frames": slot_obstacle_tag_frames,
-            "max_pose_error_m": ParameterValue(
-                LaunchConfiguration("max_pose_error_m"), value_type=float),
             # Superficie livre.
             "surface_place_enabled": ParameterValue(
                 LaunchConfiguration("place_surface_planner"), value_type=bool),
-            "surface_wall_lidar_enabled": ParameterValue(
-                LaunchConfiguration("place_surface_wall_lidar"), value_type=bool),
         }],
     )
 
@@ -688,22 +607,6 @@ def generate_launch_description():
         }],
     )
 
-    # --- Voz (fila com prioridade; nunca bloqueia os nos, nunca corta frase) ---
-    speech = Node(
-        package="manip_audio",
-        executable="speech_node",
-        output="screen",
-        condition=IfCondition(use_audio),
-        parameters=[{
-            "backend": LaunchConfiguration("speech_backend"),
-            "kokoro_voice": LaunchConfiguration("kokoro_voice"),
-            "piper_executable": LaunchConfiguration("piper_executable"),
-            "piper_model": LaunchConfiguration("piper_model"),
-            "player_executable": LaunchConfiguration("speech_player_executable"),
-            "voice_effect": LaunchConfiguration("voice_effect"),
-        }],
-    )
-
     pick_telemetry = Node(
         package="manip_task_execution",
         executable="pick_telemetry_plotter",
@@ -820,7 +723,6 @@ def generate_launch_description():
         vision_debug,
         task_viewer,
         vision_viewer,
-        speech,
         pick_telemetry,
         rviz,
         mock_rsp,
