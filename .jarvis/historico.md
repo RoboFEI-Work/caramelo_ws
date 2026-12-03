@@ -662,3 +662,11 @@ Fontes: transcrições em `~/.claude/projects/-home-robofei-work-caramelo-ws/` (
 - Cuidado registrado: o launch reseta ~/.config/caramelo/container_states.yaml (reset_container_states=true);
   a 1a subida de teste (22:11) resetou o do operador (mesmo efeito de qualquer subida normal). A bancada usa HOME
   temporario desde entao. Backup branch backup/telinha-local-2026-12-02 apagado a pedido do operador.
+
+## 2026-12-02 — T80 Etapa 1: biblioteca comum core/ (manip_core)
+- Novo em manip_task_execution: core/arm_motion (interfaces MoveIt reaproveitadas, plan/execute com prazo +
+  assentamento, movimentos por juntas em 1 ou 2 etapas = moveJointsFirst/Last, braco+garra), core/gripper_effort,
+  core/tag_perception (TF fresca, mediana, gate da camera), core/action_feedback (stage, label, active, sleep).
+- pick 4.240 -> 3.439 linhas; place 7.874 -> ~6.870. As 5 variantes moveToJointTarget*Joint* viraram 2 funcoes.
+- Verificado: build sem warnings; colcon test manip_task_execution 83 testes ok; bancada mock = linha de base
+  IDENTICA (11/11). Nada testado no robo.

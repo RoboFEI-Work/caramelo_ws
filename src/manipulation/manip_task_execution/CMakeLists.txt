@@ -79,6 +79,22 @@ target_include_directories(place_precision PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
 target_compile_features(place_precision PUBLIC cxx_std_17)
 
+# Infraestrutura comum ao pick e ao place (2026-12-02, limpeza): mover o braco
+# pelo MoveIt com prazo, ler tags pelo TF, esforco da garra e status da action.
+add_library(manip_core
+  src/core/arm_motion.cpp
+  src/core/gripper_effort.cpp
+  src/core/tag_perception.cpp)
+target_include_directories(manip_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
+  ${EIGEN3_INCLUDE_DIRS})
+target_compile_features(manip_core PUBLIC cxx_std_17)
+ament_target_dependencies(manip_core
+  "control_msgs" "geometry_msgs" "moveit_ros_planning_interface" "rclcpp" "rclcpp_action"
+  "sensor_msgs" "std_msgs" "tf2" "tf2_ros")
+target_link_libraries(manip_core custom_ik)
+
 # Executavel de conferencia: compara o solver C++ com o script Python do
 # operador numa grade de alvos (pega erro de transcricao).
 add_executable(custom_ik_check src/custom_ik_check.cpp)
@@ -104,7 +120,7 @@ ament_target_dependencies(
   "tf2_ros"
   "tf2_geometry_msgs"
 )
-target_link_libraries(mtc_pick_action_node container_state_store custom_ik reach_shift)
+target_link_libraries(mtc_pick_action_node manip_core container_state_store custom_ik reach_shift)
 
 add_executable(mtc_place_action_node src/mtc_place_action_node.cpp)
 target_include_directories(mtc_place_action_node PUBLIC
@@ -127,10 +143,11 @@ ament_target_dependencies(
   "tf2_geometry_msgs"
 )
 target_link_libraries(mtc_place_action_node
-  container_state_store custom_ik reach_shift surface_place_planner place_precision)
+  manip_core container_state_store custom_ik reach_shift surface_place_planner place_precision)
 
 install(
   TARGETS
+    manip_core
     container_state_store
     custom_ik
     reach_shift

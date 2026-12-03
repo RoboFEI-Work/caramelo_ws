@@ -49,6 +49,10 @@
 #endif
 
 #include "manip_task_execution/arm_settle.hpp"
+#include "manip_task_execution/core/action_feedback.hpp"
+#include "manip_task_execution/core/arm_motion.hpp"
+#include "manip_task_execution/core/gripper_effort.hpp"
+#include "manip_task_execution/core/tag_perception.hpp"
 #include "manip_task_execution/container_state_store.hpp"
 #include "manip_task_execution/custom_ik.hpp"
 #include "manip_task_execution/manipulator_execution_lock.hpp"
@@ -76,14 +80,15 @@ public:
                 execution_lock_->error());
         }
 
-        // Idade maxima aceita da TF da tag: o robo e' MOVEL e a camera fica no
-        // braco — uma tag vista ha segundos (buffer TF) vira alvo fantasma se a
-        // base/braco se moveu. Exigir deteccao RECENTE ("tag vista AGORA").
-        max_tag_age_sec_ = this->declare_parameter<double>("max_tag_age_sec", 1.0);
-        // 2026-08-29 (revisao): cache do TF maior que os 10 s default — a
-        // ultima pose da tag (e a cadeia das juntas naquele instante) precisa
-        // sobreviver ate o pick apontar a j1 para ela.
-        tf_cache_sec_ = this->declare_parameter<double>("tf_cache_sec", 120.0);
+        // 2026-12-02 (limpeza): movimento, tags, esforco da garra e status (core/).
+        const auto cancelado = [this]() {return cancellationRequested();};
+        motion_ = std::make_unique<manip_task_execution::ArmMotion>(*this, cancelado);
+        tags_ = std::make_unique<manip_task_execution::TagPerception>(
+            *this, cancelado, 120.0);
+        effort_ = std::make_unique<manip_task_execution::GripperEffort>(*this, cancelado);
+        status_ = std::make_unique<manip_task_execution::StatusPublishers>(
+            *this, "/manip/pick_active");
+
 
         const auto default_container_state_file = getDefaultContainerStatePath();
         container_state_file_ = this->declare_parameter<std::string>(
@@ -312,26 +317,13 @@ public:
                     "pick_ik/PickIkPlugin"));
         }
 
-        tf_buffer_ =
-            std::make_shared<tf2_ros::Buffer>(
-                this->get_clock(), tf2::durationFromSec(std::max(10.0, tf_cache_sec_)));
 
-        tf_listener_ =
-            std::make_shared<tf2_ros::TransformListener>(
-                *tf_buffer_);
 
         // 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"):
         // sem voz por padrao (speech_enabled:=true volta).
         speech_enabled_ = this->declare_parameter<bool>("speech_enabled", false);
         speech_publisher_ =
             this->create_publisher<std_msgs::msg::String>("/manip/speech", 10);
-        pick_active_publisher_ =
-            this->create_publisher<std_msgs::msg::Bool>(
-                "/manip/pick_active",
-                rclcpp::QoS(1).transient_local().reliable());
-        task_label_publisher_ =
-            this->create_publisher<std_msgs::msg::String>(
-                "/manip/task_label", rclcpp::QoS(1).transient_local().reliable());
 
         // Item 3.10 (gate da percepcao): com a camera desligada fora do
         // pick/place, o 1o frame demora ~2,6s a voltar e o estagio
@@ -418,12 +410,6 @@ public:
         // 2026-08-29 (pedido do operador): com o bloco preso, subir na
         // VERTICAL (mesmo x,y) antes de recolher para pegar_obj. 0 = desliga.
         lift_after_grasp_m_ = this->declare_parameter<double>("pick_lift_after_grasp_m", 0.05);
-        // 2026-10-27: espera o braco ASSENTAR apos cada execucao do MoveIt
-        // (post_move_settle_window_s = 0 desliga). Ver arm_settle.hpp.
-        settle_params_ = manip_task_execution::declareArmSettleParams(*this);
-        joint_cache_ = std::make_unique<manip_task_execution::JointStateCache>(*this);
-        // 2026-11-26: garra abrindo NO CAMINHO (grupo arm_with_gripper). false = abre e depois move.
-        this->declare_parameter<bool>("usar_arm_with_gripper", true);
         // 2026-08-31 (pedido do operador: apos os picks falharem no robo,
         // "volte as mudancas da IK"): apontar a j1 pela TF velha e o
         // alinhamento so-j1 voltam DESLIGADOS por default — o fluxo de pega
@@ -446,12 +432,12 @@ public:
         pre_ik_tcp2_ = this->declare_parameter<bool>("pick_pre_ik_tcp2", true);
         pre_ik_tcp2_z_ = this->declare_parameter<double>("pick_pre_ik_tcp2_z", 0.30);
         j1_point_max_abs_rad_ = this->declare_parameter<double>("pick_j1_point_max_abs_deg", 75.0) * M_PI / 180.0;
-        if (stale_tag_point_max_age_s_ > tf_cache_sec_ - 5.0) {
+        if (stale_tag_point_max_age_s_ > this->get_parameter("tf_cache_sec").as_double() - 5.0) {
             RCLCPP_WARN(
                 this->get_logger(),
                 "pick_stale_tag_point_max_age_s %.0f > tf_cache_sec %.0f - 5: limitando a %.0f s (o buffer TF nao guarda mais que isso).",
-                stale_tag_point_max_age_s_, tf_cache_sec_, std::max(0.0, tf_cache_sec_ - 5.0));
-            stale_tag_point_max_age_s_ = std::max(0.0, tf_cache_sec_ - 5.0);
+                stale_tag_point_max_age_s_, this->get_parameter("tf_cache_sec").as_double(), std::max(0.0, this->get_parameter("tf_cache_sec").as_double() - 5.0));
+            stale_tag_point_max_age_s_ = std::max(0.0, this->get_parameter("tf_cache_sec").as_double() - 5.0);
         }
         unreachable_shift_margin_m_ = this->declare_parameter<double>(
             "unreachable_shift_margin_m", 0.02);
@@ -518,36 +504,7 @@ public:
         shelf_phase3_j3_delta_deg_ = this->declare_parameter<double>(
             "shelf_phase3_j3_delta_deg", 0.0);
 
-        camera_info_topic_ = this->declare_parameter<std::string>(
-            "camera_info_topic", "/camera/camera/color/camera_info");
-        perception_warmup_timeout_ = this->declare_parameter<double>(
-            "perception_warmup_timeout", 6.0);
-        camera_info_subscription_ =
-            this->create_subscription<sensor_msgs::msg::CameraInfo>(
-                camera_info_topic_,
-                rclcpp::SensorDataQoS(),
-                [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr) {
-                    camera_info_count_.fetch_add(1, std::memory_order_relaxed);
-                    camera_info_last_ns_.store(
-                        std::chrono::steady_clock::now()
-                            .time_since_epoch().count(),
-                        std::memory_order_relaxed);
-                });
 
-        verify_grasp_effort_ =
-            this->declare_parameter<bool>("verify_grasp_effort", true);
-        grasp_min_effort_nm_ =
-            this->declare_parameter<double>("grasp_min_effort_nm", 0.15);
-        grasp_min_effort_increase_nm_ =
-            this->declare_parameter<double>(
-                "grasp_min_effort_increase_nm",
-                0.05);
-        grasp_effort_sample_duration_ =
-            this->declare_parameter<double>(
-                "grasp_effort_sample_duration",
-                0.4);   // 2026-11-26: 0,8 -> 0,4 s (vazia ~0,01, cheia ~0,85 Nm: separa com folga)
-        grasp_effort_max_age_ =
-            this->declare_parameter<double>("grasp_effort_max_age", 0.4);
         grasp_retry_attempts_ =
             this->declare_parameter<int>("grasp_retry_attempts", 2);
         switch_ik_after_failed_grasp_ =
@@ -664,18 +621,6 @@ public:
         skip_failed_pick_after_retries_ =
             this->declare_parameter<bool>("skip_failed_pick_after_retries", true);
 
-        effort_subscription_ =
-            this->create_subscription<control_msgs::msg::DynamicJointState>(
-                "/dynamic_joint_states",
-                // Item 3.3: SensorDataQoS (best-effort) — telemetria a 100Hz
-                // vinda da Pi por wifi nao deve criar backlog reliable no
-                // enlace critico; a verificacao de garra so quer a amostra
-                // MAIS NOVA. Casa com o QoS ja usado no place.
-                rclcpp::SensorDataQoS(),
-                std::bind(
-                    &PickActionServer::onDynamicJointState,
-                    this,
-                    std::placeholders::_1));
 
         action_server_ =
             rclcpp_action::create_server<PickTag>(
@@ -707,17 +652,7 @@ private:
     }
 
     rclcpp_action::Server<PickTag>::SharedPtr action_server_;
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-    std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_publisher_;
-    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pick_active_publisher_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr task_label_publisher_;
-    rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr
-        camera_info_subscription_;
-    std::atomic<std::uint64_t> camera_info_count_{0};
-    std::atomic<std::int64_t> camera_info_last_ns_{0};
-    std::string camera_info_topic_;
-    double perception_warmup_timeout_{6.0};
     double max_pose_error_m_{0.025};
 
     // Prateleira (2026-08-12). `shelf_table_poses_` e o GATILHO: se o
@@ -755,17 +690,10 @@ private:
     /// Juntas da pre-pega (acima do bloco) da pegada "bottom" do ciclo atual;
     /// vazio = sem pre-pega (retorno vai direto a fase 1).
     std::optional<std::array<double, 5>> shelf_lift_q_;
-    rclcpp::Subscription<control_msgs::msg::DynamicJointState>::SharedPtr
-        effort_subscription_;
     bool speech_enabled_{false};
     // 2026-11-23: falas ditas uma vez por goal (zeradas antes das tentativas).
     bool falou_procurando_{false};
     bool falou_identificou_{false};
-    bool verify_grasp_effort_{true};
-    double grasp_min_effort_nm_{0.15};
-    double grasp_min_effort_increase_nm_{0.05};
-    double grasp_effort_sample_duration_{0.8};
-    double grasp_effort_max_age_{0.4};
     int grasp_retry_attempts_{2};
     bool switch_ik_after_failed_grasp_{true};
     struct IkProfile
@@ -829,18 +757,26 @@ private:
     std::string container_state_file_;
     std::unique_ptr<manip_task_execution::ContainerStateStore> container_state_store_;
     std::unique_ptr<manip_task_execution::ManipulatorExecutionLock> execution_lock_;
+    // 2026-12-02 (limpeza): infraestrutura comum ao pick e ao place (core/).
+    std::unique_ptr<manip_task_execution::ArmMotion> motion_;
+    std::unique_ptr<manip_task_execution::TagPerception> tags_;
+    std::unique_ptr<manip_task_execution::GripperEffort> effort_;
+    std::unique_ptr<manip_task_execution::StatusPublishers> status_;
+
+    void publishStage(
+        const std::shared_ptr<GoalHandlePickTag> & goal_handle, const std::string & stage)
+    {
+        manip_task_execution::publishStage<PickTag>(get_logger(), "[ACTION]", goal_handle, stage);
+    }
+
+    bool sleepInterruptibly(std::chrono::milliseconds duration)
+    {
+        return manip_task_execution::sleepInterruptibly(
+            duration, [this]() {return cancellationRequested();});
+    }
     std::atomic_bool cancel_requested_{false};
     // Item 2.5: causa da ultima falha do ciclo (vira fail_reason no result).
     std::string last_pick_failure_reason_;
-    std::mutex active_interfaces_mutex_;
-    std::shared_ptr<MoveGroupInterface> active_arm_;
-    std::shared_ptr<MoveGroupInterface> active_gripper_;
-    std::mutex effort_mutex_;
-    double motor6_effort_{0.0};
-    double motor7_effort_{0.0};
-    std::chrono::steady_clock::time_point effort_update_time_;
-    std::uint64_t effort_update_sequence_{0};
-    bool effort_available_{false};
 
     class ExecutionGuard
     {
@@ -903,28 +839,6 @@ private:
         RCLCPP_INFO(this->get_logger(), "[SPEECH] %s", text.c_str());
     }
 
-
-    // 2026-11-25 (pedido do operador): rotulo do que o braco esta fazendo,
-    // para o task_viewer (janela em tela cheia durante o pick/place). Vazio
-    // = terminou (a janela fecha). Latched: quem sobe depois ve o atual.
-    void publishTaskLabel(const std::string & text)
-    {
-        std_msgs::msg::String message;
-        message.data = text;
-        task_label_publisher_->publish(message);
-    }
-
-    static std::string tagLabelName(const std::string & tag_frame)
-    {
-        return tag_frame.rfind("tag_", 0) == 0 ? "TAG " + tag_frame.substr(4) : tag_frame;
-    }
-
-    void publishPickActive(bool active)
-    {
-        std_msgs::msg::Bool message;
-        message.data = active;
-        pick_active_publisher_->publish(message);
-    }
 
     void applyIkProfile(const IkProfile & profile, const std::string & profile_name)
     {
@@ -1050,346 +964,29 @@ private:
         arm->setMaxAccelerationScalingFactor(1.0);
     }
 
-    // Auditoria 2026-08-07, item 1.2: sem prazo, o construtor do
-    // MoveGroupInterface espera o action server do move_group PARA SEMPRE.
-    // 15s folgados; no estouro (throw do MoveIt) devolve nullptr e o
-    // chamador converte em falha de goal explicita.
-    std::shared_ptr<MoveGroupInterface> makeInterfaceWithTimeout(
-        const std::string & group)
-    {
-        // Sonda ANTES de construir (teste mock 2026-08-07): sem move_group no
-        // ar, o construtor do MGI aborta o processo inteiro (SIGABRT em thread
-        // interna do MoveIt, fora do alcance do try/catch). Se /move_action
-        // nao existe, falha limpa sem tocar no construtor.
-        auto probe = rclcpp_action::create_client<moveit_msgs::action::MoveGroup>(
-            shared_from_this(), "move_action");
-        if (!probe->wait_for_action_server(std::chrono::seconds(15))) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "move_group ('/move_action') indisponivel em 15s — nao "
-                "construindo MoveGroupInterface('" << group << "').");
-            return nullptr;
-        }
-        try {
-            return std::make_shared<MoveGroupInterface>(
-                shared_from_this(), group,
-                std::shared_ptr<tf2_ros::Buffer>(),
-                rclcpp::Duration::from_seconds(15.0));
-        } catch (const std::exception & e) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "MoveGroupInterface('" << group << "') indisponivel em 15s: "
-                    << e.what());
-            return nullptr;
-        }
-    }
-
-    // 2026-11-26 (operador: "fazer a abertura da garra conforme o resto do
-    // manipulador se mexe"): braco + garra numa trajetoria so' (grupo
-    // arm_with_gripper do caramelo.srdf, estados = poses do braco + garra
-    // aberta). A interface e' criada UMA vez (criar MGI por goal ja' travou,
-    // 17/11). false = nao deu (sem o grupo/estado no move_group, plano ou
-    // execucao falhou): quem chama faz o caminho antigo (abre, depois move).
-    bool moveArmWithGripper(const std::string & pose, const std::string & label)
-    {
-        if (!this->get_parameter("usar_arm_with_gripper").as_bool()) {
-            return false;
-        }
-        if (!combo_iface_ && !combo_tried_) {
-            combo_tried_ = true;
-            combo_iface_ = makeInterfaceWithTimeout("arm_with_gripper");
-            if (!combo_iface_) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[BRACO+GARRA] grupo 'arm_with_gripper' indisponivel (move_group com a SRDF antiga?) "
-                    "- abro a garra e depois movo, como antes.");
-            }
-        }
-        if (!combo_iface_ || cancellationRequested()) {
-            return false;
-        }
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            active_combo_ = combo_iface_;
-        }
-        combo_iface_->clearPoseTargets();
-        combo_iface_->setStartStateToCurrentState();
-        combo_iface_->setMaxVelocityScalingFactor(1.0);
-        combo_iface_->setMaxAccelerationScalingFactor(1.0);
-        if (!combo_iface_->setNamedTarget(pose)) {
-            RCLCPP_WARN(
-                get_logger(), "[BRACO+GARRA] sem o estado '%s' em arm_with_gripper - caminho antigo.",
-                pose.c_str());
-            return false;
-        }
-        if (!planAndExecute(combo_iface_, label + " [braco+garra]")) {
-            RCLCPP_WARN(get_logger(), "[BRACO+GARRA] '%s' falhou - caminho antigo.", pose.c_str());
-            return false;
-        }
-        return true;
-    }
-
-    // 2026-11-17: pick e place criavam DUAS MoveGroupInterface novas a cada goal
-    // (as do goal anterior ficavam vivas ate' a troca) e essa criacao travou
-    // para sempre 2 vezes no robo, sempre na do gripper logo depois do "Ready
-    // ... group arm" (15:48:32 e 17:19:44; juntas, laser e move_group vivos;
-    // a 2a com 1 s de respiro entre os pedidos, entao nao era pedido colado).
-    // Sem a pilha do processo nao sei em que chamada. Agora as interfaces sao
-    // criadas no 1o goal e reaproveitadas: nada que elas guardam entre goals
-    // faz falta (alvos e start state zerados aqui; frame, prazos e escalas
-    // sao reaplicados no inicio de cada goal; a ferramenta e' sempre pedida
-    // antes de usar).
-    std::shared_ptr<MoveGroupInterface> interfaceFor(const std::string & group)
-    {
-        std::shared_ptr<MoveGroupInterface> mgi;
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            mgi = group == "arm" ? active_arm_ : active_gripper_;
-        }
-        if (!mgi) {
-            return makeInterfaceWithTimeout(group);
-        }
-        mgi->clearPoseTargets();
-        mgi->setStartStateToCurrentState();
-        return mgi;
-    }
-
     std::shared_ptr<MoveGroupInterface> createArmInterface(bool fallback_profile)
     {
         applyIkProfile(
             fallback_profile ? fallback_ik_profile_ : primary_ik_profile_,
             fallback_profile ? "fallback" : "primary");
-        auto arm = interfaceFor("arm");
+        auto arm = motion_->interfaceFor("arm");
         if (arm) {
             configureArmInterface(arm);
         }
         return arm;
     }
 
-    void onDynamicJointState(
-        const control_msgs::msg::DynamicJointState::SharedPtr message)
-    {
-        std::optional<double> motor6_effort;
-        std::optional<double> motor7_effort;
-
-        for (size_t i = 0; i < message->joint_names.size(); ++i) {
-            if (i >= message->interface_values.size()) {
-                break;
-            }
-
-            const auto & joint_name = message->joint_names[i];
-            if (joint_name != "manip_joint6" &&
-                joint_name != "manip_joint7") {
-                continue;
-            }
-
-            const auto & interface_value = message->interface_values[i];
-            for (size_t j = 0;
-                j < interface_value.interface_names.size();
-                ++j) {
-                if (j >= interface_value.values.size()) {
-                    break;
-                }
-                if (interface_value.interface_names[j] != "effort") {
-                    continue;
-                }
-
-                if (joint_name == "manip_joint6") {
-                    motor6_effort = interface_value.values[j];
-                } else {
-                    motor7_effort = interface_value.values[j];
-                }
-                break;
-            }
-        }
-
-        if (!motor6_effort || !motor7_effort) {
-            return;
-        }
-
-        std::lock_guard<std::mutex> lock(effort_mutex_);
-        motor6_effort_ = *motor6_effort;
-        motor7_effort_ = *motor7_effort;
-        effort_update_time_ = std::chrono::steady_clock::now();
-        ++effort_update_sequence_;
-        effort_available_ = true;
-    }
-
-    struct GripperEffortSample
-    {
-        double motor6{0.0};
-        double motor7{0.0};
-        std::uint64_t sequence{0};
-    };
-
-    std::optional<GripperEffortSample> getFreshGripperEffort()
-    {
-        std::lock_guard<std::mutex> lock(effort_mutex_);
-        if (!effort_available_) {
-            return std::nullopt;
-        }
-
-        const auto age =
-            std::chrono::steady_clock::now() - effort_update_time_;
-        if (age > std::chrono::duration<double>(grasp_effort_max_age_)) {
-            return std::nullopt;
-        }
-
-        return GripperEffortSample{
-            std::abs(motor6_effort_),
-            std::abs(motor7_effort_),
-            effort_update_sequence_
-        };
-    }
-
-    std::optional<GripperEffortSample> waitForFreshGripperEffort(
-        const std::chrono::milliseconds timeout)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return std::nullopt;
-            }
-
-            const auto sample = getFreshGripperEffort();
-            if (sample) {
-                return sample;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(20));
-        }
-        return std::nullopt;
-    }
-
-    bool verifyGraspByEffort(
-        const GripperEffortSample & baseline,
-        const std::string & cycle_name)
-    {
-        const auto deadline =
-            std::chrono::steady_clock::now() +
-            std::chrono::duration<double>(grasp_effort_sample_duration_);
-        double motor6_sum = 0.0;
-        double motor7_sum = 0.0;
-        size_t sample_count = 0;
-        std::uint64_t last_sequence = baseline.sequence;
-
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return false;
-            }
-
-            const auto sample = getFreshGripperEffort();
-            if (sample && sample->sequence != last_sequence) {
-                motor6_sum += sample->motor6;
-                motor7_sum += sample->motor7;
-                ++sample_count;
-                last_sequence = sample->sequence;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(20));
-        }
-
-        if (sample_count == 0) {
-            RCLCPP_ERROR(
-                this->get_logger(),
-                "[%s] grasp verification failed: no fresh effort samples",
-                cycle_name.c_str());
-            return false;
-        }
-
-        const double motor6_average =
-            motor6_sum / static_cast<double>(sample_count);
-        const double motor7_average =
-            motor7_sum / static_cast<double>(sample_count);
-        const double motor6_increase =
-            motor6_average - baseline.motor6;
-        const double motor7_increase =
-            motor7_average - baseline.motor7;
-
-        const bool motor6_loaded =
-            motor6_average >= grasp_min_effort_nm_ &&
-            motor6_increase >= grasp_min_effort_increase_nm_;
-        const bool motor7_loaded =
-            motor7_average >= grasp_min_effort_nm_ &&
-            motor7_increase >= grasp_min_effort_increase_nm_;
-
-        RCLCPP_INFO(
-            this->get_logger(),
-            "[%s] grasp effort: M6 baseline=%.3f avg=%.3f delta=%.3f Nm; "
-            "M7 baseline=%.3f avg=%.3f delta=%.3f Nm; samples=%zu",
-            cycle_name.c_str(),
-            baseline.motor6,
-            motor6_average,
-            motor6_increase,
-            baseline.motor7,
-            motor7_average,
-            motor7_increase,
-            sample_count);
-
-        return motor6_loaded && motor7_loaded;
-    }
-
-    void setActiveInterfaces(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::shared_ptr<MoveGroupInterface> & gripper)
-    {
-        std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-        active_arm_ = arm;
-        active_gripper_ = gripper;
-    }
 
     void releaseExecutionResources()
     {
-        publishPickActive(false);
-        publishTaskLabel("");
+        status_->active(false);
+        status_->label("");
         // Auditoria 2026-08-07, item 2.6: NAO zerar active_arm_/gripper_ —
         // manter um MGI vivo preserva o CurrentStateMonitor COMPARTILHADO
         // aquecido (a subscription de joint_states nao esfria entre goals;
         // era a causa do "Failed to fetch current robot state" no 1o uso).
         cancel_requested_.store(false);
         execution_lock_->release();
-    }
-
-    void stopActiveMotion()
-    {
-        std::shared_ptr<MoveGroupInterface> arm;
-        std::shared_ptr<MoveGroupInterface> gripper;
-        std::shared_ptr<MoveGroupInterface> combo;
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            arm = active_arm_;
-            gripper = active_gripper_;
-            combo = active_combo_;
-        }
-        if (arm) {
-            arm->stop();
-        }
-        if (gripper) {
-            gripper->stop();
-        }
-        if (combo) {
-            combo->stop();   // 2026-11-26: trajetoria braco+garra (arm_with_gripper)
-        }
-    }
-
-    bool sleepInterruptibly(const std::chrono::milliseconds duration)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + duration;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return false;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(50));
-        }
-        return true;
-    }
-
-    void publishStage(
-        const std::shared_ptr<GoalHandlePickTag> & goal_handle,
-        const std::string & stage)
-    {
-        auto feedback = std::make_shared<PickTag::Feedback>();
-        feedback->current_stage = stage;
-        goal_handle->publish_feedback(feedback);
-        RCLCPP_INFO(this->get_logger(), "[ACTION] stage=%s", stage.c_str());
     }
 
     rclcpp_action::GoalResponse handle_goal(
@@ -1429,7 +1026,7 @@ private:
     {
         RCLCPP_WARN(this->get_logger(), "PICK cancellation requested");
         cancel_requested_.store(true);
-        stopActiveMotion();
+        motion_->stop();
         return rclcpp_action::CancelResponse::ACCEPT;
     }
 
@@ -1443,268 +1040,6 @@ private:
             goal_handle).detach();
     }
 
-    geometry_msgs::msg::TransformStamped getTagTransform(
-        const std::string & reference_frame,
-        const std::string & tag_frame) const
-    {
-        return tf_buffer_->lookupTransform(
-            reference_frame,
-            tag_frame,
-            tf2::TimePointZero,
-            tf2::durationFromSec(0.5));
-    }
-
-    // Item 3.10 (gate da percepcao): espera a camera voltar a entregar frames.
-    // Custo ZERO quando ela ja esta streamando ou quando nao ha camera no
-    // grafo (mock / use_camera:=false). Nunca reprova o ciclo — no pior caso
-    // segue e deixa a deteccao (com varredura e retries) decidir.
-    void waitForCameraStream(const std::string & cycle_name)
-    {
-        if (perception_warmup_timeout_ <= 0.0 ||
-            this->count_publishers(camera_info_topic_) == 0)
-        {
-            return;
-        }
-
-        const auto now_ns =
-            std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto last_ns = camera_info_last_ns_.load(std::memory_order_relaxed);
-        constexpr std::int64_t kFreshNs = 500'000'000;  // 0,5 s
-        if (last_ns != 0 && (now_ns - last_ns) < kFreshNs) {
-            return;  // camera ja entregando: nada a esperar
-        }
-
-        const auto baseline = camera_info_count_.load(std::memory_order_relaxed);
-        const auto start = std::chrono::steady_clock::now();
-        const auto deadline =
-            start + std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::duration<double>(perception_warmup_timeout_));
-
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return;
-            }
-            if (camera_info_count_.load(std::memory_order_relaxed) >= baseline + 2) {
-                RCLCPP_INFO(
-                    this->get_logger(),
-                    "[%s] camera voltou a streamar em %.1fs",
-                    cycle_name.c_str(),
-                    std::chrono::duration<double>(
-                        std::chrono::steady_clock::now() - start).count());
-                return;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(50));
-        }
-
-        RCLCPP_WARN(
-            this->get_logger(),
-            "[%s] camera nao entregou frame em %.1fs (%s) — seguindo assim "
-            "mesmo; a deteccao tem varredura e retries.",
-            cycle_name.c_str(),
-            perception_warmup_timeout_,
-            camera_info_topic_.c_str());
-    }
-
-    bool waitForTagTransform(
-        const std::string & reference_frame,
-        const std::string & tag_frame,
-        geometry_msgs::msg::TransformStamped & out_tf,
-        const std::chrono::milliseconds timeout,
-        const std::chrono::milliseconds retry_period,
-        const std::string & cycle_name)
-    {
-        const auto start = std::chrono::steady_clock::now();
-        tf2::TransformException last_ex("unknown TF error");
-        double stale_age_sec = -1.0;
-
-        while (std::chrono::steady_clock::now() - start < timeout) {
-            if (cancellationRequested()) {
-                RCLCPP_WARN(
-                    this->get_logger(),
-                    "[%s] canceled while waiting for TF",
-                    cycle_name.c_str());
-                return false;
-            }
-            try {
-                out_tf = getTagTransform(reference_frame, tag_frame);
-                // Transform existir nao basta: precisa ser deteccao RECENTE
-                // (robo movel + camera no braco => TF velha = alvo fantasma).
-                const double age_sec =
-                    (this->get_clock()->now() - rclcpp::Time(out_tf.header.stamp)).seconds();
-                // 2026-11-16: carimbo da camera adiantado = idade negativa; ver
-                // o mesmo teste no mtc_place_action_node (run_20261116_180232).
-                if (age_sec <= max_tag_age_sec_ && age_sec >= -0.15) {
-                    return true;
-                }
-                stale_age_sec = age_sec;
-            } catch (const tf2::TransformException & ex) {
-                last_ex = ex;
-            }
-
-            if (!sleepInterruptibly(retry_period)) {
-                return false;
-            }
-        }
-
-        if (stale_age_sec >= 0.0) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "[" << cycle_name << "] Tag " << tag_frame
-                    << " vista pela ultima vez ha " << stale_age_sec
-                    << " s (max " << max_tag_age_sec_
-                    << " s) — a camera NAO esta vendo a tag agora.");
-        } else {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "[" << cycle_name << "] Timed out waiting TF "
-                    << reference_frame << " <- " << tag_frame
-                    << " after " << timeout.count() << " ms. Last error: "
-                    << last_ex.what());
-        }
-        return false;
-    }
-
-    double max_tag_age_sec_{1.0};
-    double tf_cache_sec_{120.0};
-
-    // ---- Deadlines client-side (auditoria 2026-08-07, item 1.1) ----
-    // MoveGroupInterface::plan()/execute() bloqueiam em `while(!done) sleep(1ms)`
-    // SEM timeout e sem checar rclcpp::ok(): resposta perdida no DDS = chamada
-    // pendurada PARA SEMPRE (2 travamentos observados em campo em 07/08).
-    // Prazos LARGOS que nunca cancelam acao saudavel: plan = 15s de planning
-    // + 10s de margem; execute = duracao planejada x3 + 3s (espelho do monitor
-    // server-side) + 10s de margem. No estouro: FATAL + stop() + falha; a
-    // thread orfa fica no busy-wait de 1ms do MoveIt (custo desprezivel) e
-    // escreve num Plan proprio (nunca no do chamador — sem use-after-free).
-    // Estouros repetidos = reiniciar o no.
-    template<typename Fn>
-    bool runWithDeadline(Fn && fn, double timeout_s, const std::string & label)
-    {
-        auto prom = std::make_shared<std::promise<bool>>();
-        auto fut = prom->get_future();
-        std::thread(
-            [prom, fn = std::forward<Fn>(fn)]() mutable {
-                bool ok = false;
-                try {
-                    ok = fn();
-                } catch (...) {
-                }
-                try {
-                    prom->set_value(ok);
-                } catch (...) {
-                }
-            }).detach();
-        if (fut.wait_for(std::chrono::duration<double>(timeout_s)) ==
-            std::future_status::ready)
-        {
-            return fut.get();
-        }
-        RCLCPP_FATAL_STREAM(
-            this->get_logger(),
-            "DEADLINE de " << timeout_s << "s estourado em '" << label
-                << "'. Olhe o log do move_group ANTES de culpar a rede: "
-                   "(a) 'Controller is taking too long to execute trajectory' "
-                   "= o braco pode ter CHEGADO e o joint_trajectory_controller "
-                   "nao declarou sucesso (tolerancia/goal_time do controlador "
-                   "na Pi) — acao saudavel cortada, ajuste as constraints; "
-                   "(b) silencio no move_group = chamada realmente pendurada "
-                   "(perda DDS), e estouros repetidos pedem reiniciar o no.");
-        return false;
-    }
-
-    static double plannedTrajectoryDurationSec(const MoveGroupInterface::Plan & plan)
-    {
-        const auto & pts = plan.trajectory.joint_trajectory.points;
-        if (pts.empty()) {
-            return 0.0;
-        }
-        return rclcpp::Duration(pts.back().time_from_start).seconds();
-    }
-
-    bool planWithDeadline(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        MoveGroupInterface::Plan & plan_out,
-        const std::string & label)
-    {
-        auto plan_box = std::make_shared<MoveGroupInterface::Plan>();
-        const bool ok = runWithDeadline(
-            [iface, plan_box]() {
-                return iface->plan(*plan_box) ==
-                       moveit::core::MoveItErrorCode::SUCCESS;
-            },
-            25.0, label + " [plan]");
-        if (ok) {
-            plan_out = *plan_box;
-        } else {
-            iface->stop();
-        }
-        return ok;
-    }
-
-    bool executeWithDeadline(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        const MoveGroupInterface::Plan & plan,
-        const std::string & label)
-    {
-        const double timeout_s =
-            plannedTrajectoryDurationSec(plan) * 3.0 + 3.0 + 10.0;
-        auto plan_box = std::make_shared<MoveGroupInterface::Plan>(plan);
-        const bool ok = runWithDeadline(
-            [iface, plan_box]() {
-                return iface->execute(*plan_box) ==
-                       moveit::core::MoveItErrorCode::SUCCESS;
-            },
-            timeout_s, label + " [execute]");
-        if (!ok) {
-            iface->stop();
-        } else {
-            // 2026-10-27: o JTC da Pi devolve SUCCEEDED com os servos ainda
-            // convergindo (3,0 rad/s, goal 0,30 rad); planejar a proxima
-            // trajetoria agora rende "start point deviates > 0.01" no
-            // move_group. Espera o grupo PARAR (ver arm_settle.hpp).
-            manip_task_execution::settleAfterMove(
-                *iface, settle_params_, this->get_logger(), label,
-                [this]() { return cancellationRequested(); }, joint_cache_.get());
-        }
-        return ok;
-    }
-
-    bool planAndExecute(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        const std::string & label)
-    {
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        MoveGroupInterface::Plan plan;
-
-        if (!planWithDeadline(iface, plan, label)) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "Planning failed: " << label);
-            return false;
-        }
-
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        const bool exec_ok = executeWithDeadline(iface, plan, label);
-
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        if (!exec_ok) {
-            RCLCPP_ERROR_STREAM(
-                this->get_logger(),
-                "Execution failed: " << label);
-            return false;
-        }
-
-        return true;
-    }
 
     /// 2026-08-29: a tag nao esta na imagem agora, mas o TF buffer guarda a
     /// ultima pose dela (a base nao andou). Gira SO a j1 para atan2(y, x)
@@ -1724,7 +1059,7 @@ private:
         geometry_msgs::msg::TransformStamped old_tf;
         try {
             // atan2(y, x) = j1 SO em manip_base_link (mesma convencao da IK custom).
-            old_tf = tf_buffer_->lookupTransform(
+            old_tf = tags_->tfBuffer()->lookupTransform(
                 "manip_base_link", tag_frame, tf2::TimePointZero, tf2::durationFromSec(0.2));
         } catch (const tf2::TransformException &) {
             return false;  // nunca vista: so a varredura
@@ -1732,8 +1067,8 @@ private:
         // Revisao 29/08: a pose velha e' relativa a base DAQUELE instante; se a
         // base andou/girou desde entao (dock, nudge), a direcao nao vale.
         try {
-            const auto then = tf_buffer_->lookupTransform("odom", "base_footprint", old_tf.header.stamp);
-            const auto now_tf = tf_buffer_->lookupTransform("odom", "base_footprint", tf2::TimePointZero);
+            const auto then = tags_->tfBuffer()->lookupTransform("odom", "base_footprint", old_tf.header.stamp);
+            const auto now_tf = tags_->tfBuffer()->lookupTransform("odom", "base_footprint", tf2::TimePointZero);
             const double moved = std::hypot(
                 now_tf.transform.translation.x - then.transform.translation.x,
                 now_tf.transform.translation.y - then.transform.translation.y);
@@ -1789,11 +1124,11 @@ private:
         const double j1_center = joints[0];
         joints[0] = j1_target;
         arm->setStartStateToCurrentState();
-        if (!arm->setJointValueTarget(joints) || !planAndExecute(arm, cycle_name + " point j1")) {
+        if (!arm->setJointValueTarget(joints) || !motion_->planAndExecute(arm, cycle_name + " point j1")) {
             RCLCPP_WARN(this->get_logger(), "[%s] nao consegui apontar a j1 — varredura.", cycle_name.c_str());
             return false;
         }
-        if (waitForTagTransform(
+        if (tags_->waitFresh(
                 "base_footprint", tag_frame, out_tf,
                 std::chrono::milliseconds(1500), std::chrono::milliseconds(100),
                 cycle_name + " point_j1_detect"))
@@ -1804,7 +1139,7 @@ private:
         // continuar centrada em pegar_obj, nao na direcao velha.
         joints[0] = j1_center;
         arm->setStartStateToCurrentState();
-        if (!arm->setJointValueTarget(joints) || !planAndExecute(arm, cycle_name + " point j1 return")) {
+        if (!arm->setJointValueTarget(joints) || !motion_->planAndExecute(arm, cycle_name + " point j1 return")) {
             RCLCPP_WARN(this->get_logger(), "[%s] nao consegui voltar a j1 ao centro apos apontar.", cycle_name.c_str());
         }
         return false;
@@ -1839,13 +1174,13 @@ private:
                 std::to_string(poses.size()) + "_" + pose);
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
-            if (!arm->setNamedTarget(pose) || !planAndExecute(arm, cycle_name + " busca " + pose)) {
+            if (!arm->setNamedTarget(pose) || !motion_->planAndExecute(arm, cycle_name + " busca " + pose)) {
                 RCLCPP_WARN(this->get_logger(), "[%s] busca: nao fui para %s — proxima pose.",
                     cycle_name.c_str(), pose.c_str());
                 continue;
             }
             onde = pose;
-            if (waitForTagTransform(
+            if (tags_->waitFresh(
                     "base_footprint", tag_frame, out_tf, std::chrono::milliseconds(900),
                     std::chrono::milliseconds(100), cycle_name + " busca_detect"))
             {
@@ -1860,7 +1195,7 @@ private:
             publishStage(goal_handle, "busca_voltando");
             arm->setStartStateToCurrentState();
             arm->setNamedTarget("pegar_obj");
-            if (!planAndExecute(arm, cycle_name + " busca volta pegar_obj")) {
+            if (!motion_->planAndExecute(arm, cycle_name + " busca volta pegar_obj")) {
                 RCLCPP_WARN(this->get_logger(), "[%s] busca: nao voltei a pegar_obj.", cycle_name.c_str());
             }
         }
@@ -1907,10 +1242,10 @@ private:
                 std::to_string(static_cast<int>(offsets.size())));
             joints[0] = center + offset;
             arm->setJointValueTarget(joints);
-            if (!planAndExecute(arm, cycle_name + " sweep")) {
+            if (!motion_->planAndExecute(arm, cycle_name + " sweep")) {
                 continue;  // passo invalido (limite/colisao): tenta o proximo
             }
-            if (waitForTagTransform(
+            if (tags_->waitFresh(
                     "base_footprint",
                     tag_frame,
                     out_tf,
@@ -1928,7 +1263,7 @@ private:
         publishStage(goal_handle, "sweep_returning_to_center");
         joints[0] = center;
         arm->setJointValueTarget(joints);
-        if (!planAndExecute(arm, cycle_name + " sweep_return")) {
+        if (!motion_->planAndExecute(arm, cycle_name + " sweep_return")) {
             // Verificacao adversarial 2026-08-10: a falha do retorno era
             // descartada — a tentativa seguinte recomecava da pose GIRADA e
             // varria o lado errado achando que estava no centro.
@@ -2039,7 +1374,7 @@ private:
         // (0,19 m a frente, fora da estante). home/pegar_obj*/containers/pirocao
         // ficam a <= 0,19 m.
         constexpr double kPontaMaxFrenteM = 0.25;
-        const std::vector<double> cur = currentArmJoints(arm);
+        const std::vector<double> cur = motion_->currentJoints(arm);
         if (cur.size() < 5) {
             RCLCPP_WARN(this->get_logger(), "[shelf] sem estado do braco - nao recuo a base; pego daqui.");
             return;
@@ -2122,7 +1457,7 @@ private:
     {
         geometry_msgs::msg::TransformStamped tf_arm;
         try {
-            tf_arm = tf_buffer_->lookupTransform(
+            tf_arm = tags_->tfBuffer()->lookupTransform(
                 shelf_ik_reference_frame_, tag_frame,
                 tf2::TimePointZero, tf2::durationFromSec(0.5));
         } catch (const tf2::TransformException & ex) {
@@ -2262,79 +1597,12 @@ private:
         return ok;
     }
 
-    // 2026-11-26 (velocidade entre movimentos): estado do braco pela HORA DE
-    // CHEGADA do joint_states (JointStateCache, arm_settle.hpp), sem esperar
-    // uma amostra com carimbo mais novo que o relogio do PC (com o relogio da
-    // Pi atrasado, cada getCurrentState(2.0) custava o atraso, ~0,43 s).
-    // Amostra velha (> 0,1 s) => o metodo antigo do MoveGroupInterface.
-    bool armStateAvailable(const std::shared_ptr<MoveGroupInterface> & arm)
-    {
-        std::vector<double> v;
-        if (joint_cache_ && joint_cache_->read(arm->getJointNames(), 0.1, v)) {
-            return true;
-        }
-        return static_cast<bool>(arm->getCurrentState(2.0));
-    }
-
-    std::vector<double> currentArmJoints(const std::shared_ptr<MoveGroupInterface> & arm)
-    {
-        std::vector<double> v;
-        if (joint_cache_ && joint_cache_->read(arm->getJointNames(), 0.1, v)) {
-            return v;
-        }
-        return arm->getCurrentJointValues();
-    }
-
-    /// Move o braco para um alvo em espaco de juntas (5 valores) planejando
-    /// pelo MoveIt — mantem checagem de colisao, deadlines e retries.
-    bool moveToJointTarget(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        if (cancellationRequested()) {
-            return false;
-        }
-        if (!armStateAvailable(arm)) {
-            RCLCPP_ERROR(
-                this->get_logger(),
-                "Sem estado atual do braco antes de '%s'.", label.c_str());
-            return false;
-        }
-
-        arm->setStartStateToCurrentState();
-        arm->setEndEffectorLink("tcp");
-        arm->setJointValueTarget(std::vector<double>(q.begin(), q.end()));
-        if (planAndExecute(arm, label)) {
-            return true;
-        }
-
-        // 2026-08-13: as fases da prateleira morriam com GOAL_TOLERANCE_
-        // VIOLATED e o log do PC nao dizia QUAL junta ficou fora. Loga o erro
-        // por junta para o proximo teste apontar o culpado na hora.
-        const std::vector<double> atual = arm->getCurrentJointValues();
-        for (std::size_t i = 0; i < q.size() && i < atual.size(); ++i) {
-            const double erro = atual[i] - q[i];
-            RCLCPP_ERROR(
-                this->get_logger(),
-                "[%s] j%zu alvo=%.4f atual=%.4f erro=%+.4f rad%s",
-                label.c_str(), i + 1, q[i], atual[i], erro,
-                std::abs(erro) > 0.10 ? "  <-- FORA da tolerancia 0.10" : "");
-        }
-        return false;
-    }
-
     /// Pedido do operador 2026-08-28: na PEGA a base do braco (j1) gira
     /// PRIMEIRO ate o azimute da tag e so depois o resto desce; na VOLTA para
     /// pegar_obj com o bloco, o braco recolhe antes e j1 gira por ULTIMO.
     /// Assim o braco estendido nunca varre a mesa girando.
     bool recompute_ik_after_j1_{true};
     int recompute_ik_settle_ms_{300};
-    manip_task_execution::ArmSettleParams settle_params_;
-    std::unique_ptr<manip_task_execution::JointStateCache> joint_cache_;
-    std::shared_ptr<MoveGroupInterface> combo_iface_;   ///< arm_with_gripper (criada 1x)
-    std::shared_ptr<MoveGroupInterface> active_combo_;  ///< para o stop no cancelamento
-    bool combo_tried_{false};
     std::string start_gripper_pose_;
     bool gripper_wide_open_{false};  // full_open ativa (so para enxergar as tags)
     double lift_after_grasp_m_{0.05};
@@ -2350,75 +1618,6 @@ private:
     std::optional<Eigen::Vector3d> last_table_grasp_target_;
     double last_table_grasp_tilt_{0.0};
     std::array<double, 5> last_table_grasp_q_{};
-
-    bool moveToJointTargetJoint1First(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        if (!armStateAvailable(arm)) {
-            RCLCPP_WARN(this->get_logger(), "[%s] sem estado atual - movimento unico.", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        const std::vector<double> cur = currentArmJoints(arm);
-        if (cur.size() < 5) {
-            return moveToJointTarget(arm, q, label);
-        }
-        std::array<double, 5> first{cur[0], cur[1], cur[2], cur[3], cur[4]};
-        first[0] = q[0];
-        if (std::abs(first[0] - cur[0]) > 1e-3) {
-            if (!moveToJointTarget(arm, first, label + " [so j1]")) {
-                return false;
-            }
-        }
-        return moveToJointTarget(arm, q, label + " [resto]");
-    }
-
-    bool moveToJointTargetJoint1Last(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        if (!armStateAvailable(arm)) {
-            RCLCPP_WARN(this->get_logger(), "[%s] sem estado atual - movimento unico.", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        const std::vector<double> cur = currentArmJoints(arm);
-        if (cur.size() < 5) {
-            return moveToJointTarget(arm, q, label);
-        }
-        std::array<double, 5> first = q;
-        first[0] = cur[0];
-        bool others_move = false;
-        for (std::size_t i = 1; i < 5; ++i) {
-            others_move = others_move || std::abs(first[i] - cur[i]) > 1e-3;
-        }
-        if (others_move) {
-            if (!moveToJointTarget(arm, first, label + " [j1 parado]")) {
-                return false;
-            }
-        }
-        return moveToJointTarget(arm, q, label + " [j1 por ultimo]");
-    }
-
-    /// Juntas j1..j5 de uma pose nomeada do SRDF (false se faltar alguma).
-    bool namedPoseJoints(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::string & name,
-        std::array<double, 5> & q) const
-    {
-        static const std::array<const char *, 5> kJoints{
-            "manip_joint1", "manip_joint2", "manip_joint3", "manip_joint4", "manip_joint5"};
-        const std::map<std::string, double> jv = arm->getNamedTargetValues(name);
-        for (std::size_t i = 0; i < kJoints.size(); ++i) {
-            const auto it = jv.find(kJoints[i]);
-            if (it == jv.end()) {
-                return false;
-            }
-            q[i] = it->second;
-        }
-        return true;
-    }
 
     /// Sequencia de aproximacao da prateleira (fases 1 e 2).
     bool approachShelfTarget(
@@ -2514,7 +1713,7 @@ private:
             this->get_logger(), "[%s] shelf fase 1 (ws '%s'): j2 %.0f, j3 %.0f, j4 %.0f graus.",
             cycle_name.c_str(), goal_handle->get_goal()->ws.c_str(), phase1[1] * 180.0 / M_PI,
             phase1[2] * 180.0 / M_PI, phase1[3] * 180.0 / M_PI);
-        if (!moveToJointTarget(arm, phase1, cycle_name + " shelf fase1")) {
+        if (!motion_->moveToJoints(arm, phase1, cycle_name + " shelf fase1")) {
             return false;
         }
 
@@ -2537,7 +1736,7 @@ private:
             const std::array<double, 5> phase2a{
                 (*shelf_lift_q_)[0], (*shelf_lift_q_)[1], (*shelf_lift_q_)[2],
                 (*shelf_lift_q_)[3], kShelfWristJoint5};
-            if (!moveToJointTarget(arm, phase2a, cycle_name + " shelf fase2a (pre-pega)")) {
+            if (!motion_->moveToJoints(arm, phase2a, cycle_name + " shelf fase2a (pre-pega)")) {
                 return fail_and_leave();
             }
         }
@@ -2545,7 +1744,7 @@ private:
         publishStage(goal_handle, "shelf_phase2");
         const std::array<double, 5> phase2{
             q_grasp[0], q_grasp[1], q_grasp[2], q_grasp[3], kShelfWristJoint5};
-        if (!moveToJointTarget(arm, phase2, cycle_name + " shelf fase2")) {
+        if (!motion_->moveToJoints(arm, phase2, cycle_name + " shelf fase2")) {
             return fail_and_leave();
         }
 
@@ -2573,7 +1772,7 @@ private:
                 cycle_name.c_str(), phase2[2], phase3[2],
                 (phase3[2] - phase2[2]) * 180.0 / M_PI, phase2[3], phase3[3],
                 (phase3[3] - phase2[3]) * 180.0 / M_PI);
-            if (!moveToJointTarget(arm, phase3, cycle_name + " shelf fase3 (j3/j4)")) {
+            if (!motion_->moveToJoints(arm, phase3, cycle_name + " shelf fase3 (j3/j4)")) {
                 return fail_and_leave();
             }
         }
@@ -2596,19 +1795,19 @@ private:
             const std::array<double, 5> lift{
                 (*shelf_lift_q_)[0], (*shelf_lift_q_)[1], (*shelf_lift_q_)[2],
                 (*shelf_lift_q_)[3], kShelfWristJoint5};
-            if (!moveToJointTarget(arm, lift, cycle_name + " shelf retorno subida")) {
+            if (!motion_->moveToJoints(arm, lift, cycle_name + " shelf retorno subida")) {
                 return false;
             }
         }
 
         const std::array<double, 5> phase1 = shelfPhase1(q_ik[0], goal_handle);
-        if (!moveToJointTarget(arm, phase1, cycle_name + " shelf retorno fase1")) {
+        if (!motion_->moveToJoints(arm, phase1, cycle_name + " shelf retorno fase1")) {
             return false;
         }
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget(kShelfStartPose);
-        return planAndExecute(arm, cycle_name + " shelf retorno " + kShelfStartPose);
+        return motion_->planAndExecute(arm, cycle_name + " shelf retorno " + kShelfStartPose);
     }
 
     // -----------------------------------------------------------------------
@@ -2701,7 +1900,7 @@ private:
                     "[%s] pre-ponto TCP2 (tcp_z %.2f, %.0f graus): garra ~%.0f mm antes do alvo para re-detectar.",
                     cycle_name.c_str(), pre_ik_tcp2_z_, tilt_pre * 180.0 / M_PI,
                     (pre_ik_tcp2_z_ - manip_task_execution::ArmModel{}.tcp_z) * 1000.0);
-                if (!moveToJointTargetJoint1First(arm, q_pre, cycle_name + " pre_tcp2")) {
+                if (!motion_->moveJointsFirst(arm, q_pre, {0}, cycle_name + " pre_tcp2")) {
                     RCLCPP_WARN(
                         this->get_logger(), "[%s] pre-ponto TCP2: movimento falhou — sigo para a aproximacao normal.",
                         cycle_name.c_str());
@@ -2711,7 +1910,7 @@ private:
                         return TableApproachResult::kMoveFailed;
                     }
                     geometry_msgs::msg::TransformStamped fresh;
-                    if (!waitForTagTransform(
+                    if (!tags_->waitFresh(
                             shelf_ik_reference_frame_, tag_frame, fresh,
                             std::chrono::milliseconds(1500), std::chrono::milliseconds(100),
                             cycle_name + " re_detect_tcp2"))
@@ -2799,7 +1998,7 @@ private:
             std::array<double, 5> first{cur[0], cur[1], cur[2], cur[3], cur[4]};
             first[0] = q[0];
             if (std::abs(first[0] - cur[0]) > 1e-3 &&
-                !moveToJointTarget(arm, first, cycle_name + " mesa custom down [so j1]"))
+                !motion_->moveToJoints(arm, first, cycle_name + " mesa custom down [so j1]"))
             {
                 return TableApproachResult::kMoveFailed;
             }
@@ -2818,7 +2017,7 @@ private:
                 return TableApproachResult::kMoveFailed;
             }
             geometry_msgs::msg::TransformStamped fresh;
-            if (!waitForTagTransform(
+            if (!tags_->waitFresh(
                     shelf_ik_reference_frame_, tag_frame, fresh,
                     std::chrono::milliseconds(1500), std::chrono::milliseconds(100),
                     cycle_name + " re_detect_after_j1"))
@@ -2878,7 +2077,7 @@ private:
             publishStage(goal_handle, "gripper_open_before_descent");
             gripper->setStartStateToCurrentState();
             if (!gripper->setNamedTarget("gripper_open") ||
-                !planAndExecute(gripper, cycle_name + " gripper_open antes da descida"))
+                !motion_->planAndExecute(gripper, cycle_name + " gripper_open antes da descida"))
             {
                 RCLCPP_ERROR(
                     this->get_logger(),
@@ -2890,7 +2089,7 @@ private:
         }
 
         // Fase 2: o resto das juntas (j1 pode ajustar um pouco se a IK mudou).
-        if (!moveToJointTarget(arm, q, cycle_name + " mesa custom down [resto]")) {
+        if (!motion_->moveToJoints(arm, q, cycle_name + " mesa custom down [resto]")) {
             return TableApproachResult::kMoveFailed;
         }
         last_table_grasp_target_ = target_seen;
@@ -2943,7 +2142,7 @@ private:
                 this->get_logger(),
                 "[%s] subida pos-pega: %.0f mm na vertical (mesmo x,y) antes de recolher.",
                 cycle_name.c_str(), lift * 1000.0);
-            if (moveToJointTarget(arm, q_lift, cycle_name + " lift after grasp")) {
+            if (motion_->moveToJoints(arm, q_lift, cycle_name + " lift after grasp")) {
                 return true;
             }
             RCLCPP_WARN(
@@ -3070,7 +2269,7 @@ private:
         // Guarda de estado (auditoria 2026-08-07, item 2.8c): getCurrentPose
         // abaixo devolve IDENTIDADE em silencio sem estado atual — melhor
         // falhar explicito aqui do que planejar para um alvo corrompido.
-        if (!armStateAvailable(arm)) {
+        if (!motion_->armStateAvailable(arm)) {
             RCLCPP_ERROR_STREAM(
                 this->get_logger(),
                 "Sem estado atual do braco em moveToTarget (" << label
@@ -3133,7 +2332,7 @@ private:
         arm->clearPoseTargets();
         arm->setPoseTarget(target_pose, eef_link);
 
-        bool success = planWithDeadline(arm, plan, label + " setPoseTarget");
+        bool success = motion_->plan(arm, plan, label + " setPoseTarget");
         bool used_approximate_ik = false;
 
         if (!success) {
@@ -3146,7 +2345,7 @@ private:
             // estado atual; sem ele o fluxo ficava pendurado INDEFINIDAMENTE
             // (visto: 6 min mudo apos "Failed to fetch current robot state").
             // Sem estado em 2 s -> falha limpa e o ladder de retry/skip segue.
-            if (!armStateAvailable(arm)) {
+            if (!motion_->armStateAvailable(arm)) {
                 RCLCPP_ERROR_STREAM(
                     this->get_logger(),
                     "Sem estado atual do braco para IK aproximada em " << label
@@ -3158,7 +2357,7 @@ private:
             arm->clearPoseTargets();
             arm->setApproximateJointValueTarget(target_pose, eef_link);
 
-            success = planWithDeadline(arm, plan, label + " IK aproximada");
+            success = motion_->plan(arm, plan, label + " IK aproximada");
             used_approximate_ik = true;
         }
 
@@ -3176,7 +2375,7 @@ private:
             return false;
         }
 
-        const bool exec_ok = executeWithDeadline(arm, plan, label);
+        const bool exec_ok = motion_->execute(arm, plan, label);
 
         if (cancellationRequested()) {
             return false;
@@ -3233,14 +2432,14 @@ private:
         //     // depois gira a base (j1) - o bloco nao varre a mesa girando.
         //     std::array<double, 5> q_home{};
         //     bool ok = false;
-        //     if (namedPoseJoints(arm, "pegar_obj", q_home)) {
-        //         ok = moveToJointTargetJoint1Last(arm, q_home, cycle_name + " return pegar_obj");
+        //     if (manip_task_execution::ArmMotion::namedPoseJoints(arm, "pegar_obj", q_home)) {
+        //         ok = motion_->moveJointsLast(arm, q_home, {0}, cycle_name + " return pegar_obj");
         //     } else {
         //         RCLCPP_WARN(this->get_logger(), "[%s] pegar_obj sem juntas nomeadas - retorno em movimento unico.", cycle_name.c_str());
         //         arm->setStartStateToCurrentState();
         //         arm->setEndEffectorLink("tcp");
         //         arm->setNamedTarget("pegar_obj");
-        //         ok = planAndExecute(arm, cycle_name + " return pegar_obj");
+        //         ok = motion_->planAndExecute(arm, cycle_name + " return pegar_obj");
         //     }
         //     if (!ok) {
         //         return TransferOutcome::kFailHolding;
@@ -3255,10 +2454,10 @@ private:
         std::array<double, 5> q_pre{};
         const bool shelf_direto =
           is_shelf && this->get_parameter("shelf_pre_container_direto").as_bool();
-        if (namedPoseJoints(arm, "pre_container", q_pre)) {
+        if (manip_task_execution::ArmMotion::namedPoseJoints(arm, "pre_container", q_pre)) {
             const bool ok = shelf_direto ?
-              moveToJointTarget(arm, q_pre, cycle_name + " pre_container [shelf, direto]") :
-              moveToJointTargetJoint1Last(arm, q_pre, cycle_name + " pre_container");
+              motion_->moveToJoints(arm, q_pre, cycle_name + " pre_container [shelf, direto]") :
+              motion_->moveJointsLast(arm, q_pre, {0}, cycle_name + " pre_container");
             if (!ok) {
                 return TransferOutcome::kFailHolding;
             }
@@ -3267,7 +2466,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pre_container");
-            if (!planAndExecute(arm, cycle_name + " pre_container")) {
+            if (!motion_->planAndExecute(arm, cycle_name + " pre_container")) {
                 return TransferOutcome::kFailHolding;
             }
         }
@@ -3276,14 +2475,14 @@ private:
         speak("~Levando o bloco para o " + container_pose);
         arm->setStartStateToCurrentState();
         arm->setNamedTarget(container_pose);
-        if (!planAndExecute(arm, cycle_name + " " + container_pose)) {
+        if (!motion_->planAndExecute(arm, cycle_name + " " + container_pose)) {
             return TransferOutcome::kFailHolding;
         }
 
         publishStage(goal_handle, "opening_gripper");
         gripper->setStartStateToCurrentState();
         gripper->setNamedTarget("gripper_open");
-        if (!planAndExecute(gripper, cycle_name + " open gripper")) {
+        if (!motion_->planAndExecute(gripper, cycle_name + " open gripper")) {
             return TransferOutcome::kFailHolding;
         }
 
@@ -3291,7 +2490,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pre_container");
-        if (!planAndExecute(arm, cycle_name + " pre_container final")) {
+        if (!motion_->planAndExecute(arm, cycle_name + " pre_container final")) {
             return TransferOutcome::kFailAfterRelease;
         }
         return TransferOutcome::kOk;
@@ -3343,7 +2542,7 @@ private:
         publishStage(goal_handle, "camera_xy_alignment");
 
         geometry_msgs::msg::TransformStamped tag_tf;
-        if (!waitForTagTransform(
+        if (!tags_->waitFresh(
                 "manip_base_link",
                 tag_frame,
                 tag_tf,
@@ -3384,7 +2583,7 @@ private:
             delta = std::max(-j1_point_max_abs_rad_, std::min(j1_point_max_abs_rad_, delta));
             joints[0] += delta;
             arm->setStartStateToCurrentState();
-            if (!arm->setJointValueTarget(joints) || !planAndExecute(arm, cycle_name + " align j1")) {
+            if (!arm->setJointValueTarget(joints) || !motion_->planAndExecute(arm, cycle_name + " align j1")) {
                 speak("Nao consegui alinhar a camera");
                 return false;
             }
@@ -3417,7 +2616,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget(target);
-        if (!planAndExecute(arm, cycle_name + " " + target)) {
+        if (!motion_->planAndExecute(arm, cycle_name + " " + target)) {
             speak("Nao consegui alinhar a camera");
             return false;
         }
@@ -3454,10 +2653,10 @@ private:
             falou_procurando_ = true;
             speak("~Procurando a tag " + spokenTagName(tag_frame));
         }
-        waitForCameraStream(cycle_name);
+        tags_->waitForCameraStream(cycle_name);
 
         geometry_msgs::msg::TransformStamped tag_tf;
-        if (!waitForTagTransform(
+        if (!tags_->waitFresh(
                 "base_footprint",
                 tag_frame,
                 tag_tf,
@@ -3503,7 +2702,7 @@ private:
             return false;  // cancelamento: nao retentar
         }
 
-        if (!waitForTagTransform(
+        if (!tags_->waitFresh(
                 "base_footprint",
                 tag_frame,
                 tag_tf,
@@ -3528,7 +2727,7 @@ private:
             // 2026-11-12: ver shelf_align_max_lateral_m. Na passada final da
             // fila de alcance pega como sempre, do jeito que estiver.
             try {
-                const auto tf_arm = tf_buffer_->lookupTransform(
+                const auto tf_arm = tags_->tfBuffer()->lookupTransform(
                     shelf_ik_reference_frame_, tag_frame, tf2::TimePointZero,
                     tf2::durationFromSec(0.5));
                 const double x = tf_arm.transform.translation.x;  // + = direita
@@ -3627,9 +2826,9 @@ private:
             }
         };
 
-        std::optional<GripperEffortSample> effort_before_close;
-        if (verify_grasp_effort_) {
-            effort_before_close = waitForFreshGripperEffort(
+        std::optional<manip_task_execution::GripperEffort::Sample> effort_before_close;
+        if (effort_->enabled()) {
+            effort_before_close = effort_->waitFresh(
                 std::chrono::milliseconds(600));
             if (!effort_before_close) {
                 RCLCPP_ERROR(
@@ -3646,7 +2845,7 @@ private:
         publishStage(goal_handle, "closing_gripper");
         gripper->setStartStateToCurrentState();
         gripper->setNamedTarget("gripper_close");
-        if (!planAndExecute(gripper, cycle_name + " close gripper")) {
+        if (!motion_->planAndExecute(gripper, cycle_name + " close gripper")) {
             retryable_failure = true;
             speak("!Falha: a garra nao fechou");
             last_pick_failure_reason_ = "garra_nao_fechou";
@@ -3656,15 +2855,15 @@ private:
             // gripper_open derruba o bloco no chassi.
             gripper->setStartStateToCurrentState();
             gripper->setNamedTarget("gripper_open");
-            (void)planAndExecute(gripper, cycle_name + " reopen after failed close");
+            (void)motion_->planAndExecute(gripper, cycle_name + " reopen after failed close");
             leave_shelf_if_needed();
             return false;
         }
 
-        if (verify_grasp_effort_) {
+        if (effort_->enabled()) {
             publishStage(goal_handle, "verifying_grasp");
             speak("~Conferindo o bloco pela garra");
-            if (!verifyGraspByEffort(*effort_before_close, cycle_name)) {
+            if (!effort_->verifyGrasp(*effort_before_close, cycle_name)) {
                 retryable_failure = true;
                 speak("!Falha: a garra nao pegou o bloco");
             last_pick_failure_reason_ = "garra_vazia";
@@ -3674,7 +2873,7 @@ private:
                     cycle_name.c_str());
                 gripper->setStartStateToCurrentState();
                 gripper->setNamedTarget("gripper_open");
-                (void)planAndExecute(
+                (void)motion_->planAndExecute(
                     gripper,
                     cycle_name + " reopen after failed grasp");
                 leave_shelf_if_needed();
@@ -3752,10 +2951,10 @@ private:
         // deste execute ser destruido. (Hipotese: nao deu para tirar a pilha do processo.)
         std::lock_guard<std::mutex> escopo_do_execute(execute_scope_mutex_);
         ExecutionGuard execution_guard(*this);
-        publishPickActive(true);
+        status_->active(true);
         const auto goal = goal_handle->get_goal();
-        publishTaskLabel(
-            "PEGANDO " + tagLabelName(goal->tag_frame) +
+        status_->label(
+            "PEGANDO " + manip_task_execution::tagLabelName(goal->tag_frame) +
             (goal->table_pose.empty() ? std::string() : "  |  " + goal->table_pose));
         auto result = std::make_shared<PickTag::Result>();
         last_grasp_joints_.clear();
@@ -3813,14 +3012,14 @@ private:
         }
 
         auto arm = createArmInterface(false);
-        auto gripper = interfaceFor("gripper");
+        auto gripper = motion_->interfaceFor("gripper");
         if (!arm || !gripper) {
             finish_failure(
                 "Pick failed: move_group indisponivel (MoveGroupInterface nao "
                 "conectou em 15s) — stack de manipulacao no ar?");
             return;
         }
-        setActiveInterfaces(arm, gripper);
+        motion_->setActive(arm, gripper);
 
         // Item 2.6b: warmup UNICO do monitor de estado no inicio do goal —
         // a 1a leitura paga a assinatura de joint_states; as demais sao quentes.
@@ -3856,12 +3055,12 @@ private:
             recuarAntesDoPickShelf(arm);
         }
         publishStage(goal_handle, "going_pegar_obj");
-        const bool junto = moveArmWithGripper(start_pose, start_pose + " initial");
+        const bool junto = motion_->moveArmWithGripper(start_pose, start_pose + " initial");
         if (!junto) {
             publishStage(goal_handle, "opening_gripper");
             gripper->setStartStateToCurrentState();
             gripper->setNamedTarget("gripper_open");
-            if (!planAndExecute(gripper, "open gripper")) {
+            if (!motion_->planAndExecute(gripper, "open gripper")) {
                 finish_failure("Pick failed while opening gripper");
                 return;
             }
@@ -3871,7 +3070,7 @@ private:
             arm->setNamedTarget(start_pose);
         }
         gripper_wide_open_ = false;
-        if (!junto && !planAndExecute(arm, start_pose + " initial")) {
+        if (!junto && !motion_->planAndExecute(arm, start_pose + " initial")) {
             RCLCPP_WARN(
                 this->get_logger(),
                 "Initial %s move failed. Retrying from home to avoid residual state between sequential picks.",
@@ -3879,7 +3078,7 @@ private:
 
             arm->setStartStateToCurrentState();
             arm->setNamedTarget("home");
-            if (!planAndExecute(arm, "home recovery before " + start_pose)) {
+            if (!motion_->planAndExecute(arm, "home recovery before " + start_pose)) {
                 finish_failure("Pick failed while recovering to home before " + start_pose);
                 return;
             }
@@ -3887,7 +3086,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(start_pose);
-            if (!planAndExecute(arm, start_pose + " initial after home recovery")) {
+            if (!motion_->planAndExecute(arm, start_pose + " initial after home recovery")) {
                 finish_failure("Pick failed while moving to " + start_pose + " after home recovery");
                 return;
             }
@@ -3902,7 +3101,7 @@ private:
             publishStage(goal_handle, "gripper_full_open_at_pegar_obj");
             gripper->setStartStateToCurrentState();
             if (!gripper->setNamedTarget(start_gripper_pose_) ||
-                !planAndExecute(gripper, start_gripper_pose_ + " em " + start_pose)) {
+                !motion_->planAndExecute(gripper, start_gripper_pose_ + " em " + start_pose)) {
                 RCLCPP_WARN(
                     this->get_logger(),
                     "Garra nao foi para '%s' em %s (pose existe no SRDF?) — sigo com a abertura normal.",
@@ -3945,7 +3144,7 @@ private:
             // So os parametros dinamicos do perfil mudam por tentativa.
             applyIkProfile(
                 ikProfileForAttempt(attempt), ikProfileNameForAttempt(attempt));
-            setActiveInterfaces(arm, gripper);
+            motion_->setActive(arm, gripper);
 
             // 2026-11-23: a 1a tentativa nao e' anunciada (a primeira fala do
             // pick passa a ser "Identifiquei o cubo X").
@@ -4041,7 +3240,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(start_pose);
-            if (!planAndExecute(arm, "return " + start_pose + " before grasp retry")) {
+            if (!motion_->planAndExecute(arm, "return " + start_pose + " before grasp retry")) {
                 finish_failure("Pick failed while preparing grasp retry");
                 return;
             }
@@ -4124,7 +3323,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(start_pose);
-            bool retracted = planAndExecute(arm, "recolher apos falha final do pick");
+            bool retracted = motion_->planAndExecute(arm, "recolher apos falha final do pick");
 
             // Revisao 2026-08-28: na saida cedo por alcance o executor vai
             // DESLOCAR A BASE logo em seguida - nunca com o braco estendido
@@ -4140,11 +3339,11 @@ private:
                     start_pose.c_str());
                 arm->setStartStateToCurrentState();
                 arm->setNamedTarget("home");
-                if (planAndExecute(arm, "home recovery apos saida cedo por alcance")) {
+                if (motion_->planAndExecute(arm, "home recovery apos saida cedo por alcance")) {
                     arm->setStartStateToCurrentState();
                     arm->setEndEffectorLink("tcp");
                     arm->setNamedTarget(start_pose);
-                    retracted = planAndExecute(
+                    retracted = motion_->planAndExecute(
                         arm, start_pose + " apos home recovery (saida cedo por alcance)");
                 }
                 if (!retracted) {

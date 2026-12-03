@@ -59,6 +59,10 @@
 #endif
 
 #include "manip_task_execution/arm_settle.hpp"
+#include "manip_task_execution/core/action_feedback.hpp"
+#include "manip_task_execution/core/arm_motion.hpp"
+#include "manip_task_execution/core/gripper_effort.hpp"
+#include "manip_task_execution/core/tag_perception.hpp"
 #include "manip_task_execution/container_state_store.hpp"
 #include "manip_task_execution/custom_ik.hpp"
 #include "manip_task_execution/manipulator_execution_lock.hpp"
@@ -94,16 +98,15 @@ public:
                 execution_lock_->error());
         }
 
-        // Mesma protecao do pick: tag precisa ter sido vista AGORA (TF velha
-        // com robo/braco movido = alvo fantasma; tambem evitaria que uma tag
-        // velha "fingisse presenca" no skip_missing_place_tag).
-        max_tag_age_sec_ = this->declare_parameter<double>("max_tag_age_sec", 1.0);
-        // 2026-10-27: espera o braco ASSENTAR apos cada execucao do MoveIt
-        // (post_move_settle_window_s = 0 desliga). Ver arm_settle.hpp.
-        settle_params_ = manip_task_execution::declareArmSettleParams(*this);
-        joint_cache_ = std::make_unique<manip_task_execution::JointStateCache>(*this);
-        // 2026-11-26: garra abrindo NO CAMINHO (grupo arm_with_gripper). false = abre e depois move.
-        this->declare_parameter<bool>("usar_arm_with_gripper", true);
+        // 2026-12-02 (limpeza): movimento, tags, esforco da garra e status (core/).
+        const auto cancelado = [this]() {return cancellationRequested();};
+        motion_ = std::make_unique<manip_task_execution::ArmMotion>(*this, cancelado);
+        tags_ = std::make_unique<manip_task_execution::TagPerception>(
+            *this, cancelado, 10.0);
+        effort_ = std::make_unique<manip_task_execution::GripperEffort>(*this, cancelado);
+        status_ = std::make_unique<manip_task_execution::StatusPublishers>(
+            *this, "/manip/place_active");
+
 
         const auto default_container_state_file = getDefaultContainerStatePath();
         container_state_file_ = this->declare_parameter<std::string>(
@@ -403,12 +406,6 @@ public:
             this->declare_parameter<double>("container_search_timeout_sec", 1.5);
         skip_missing_place_tag_ =
             this->declare_parameter<bool>("skip_missing_place_tag", true);
-        // Auditoria 2026-08-07, item 2.4: verificacao de objeto preso por
-        // esforco tambem no PLACE (garra fechando no vazio dentro do
-        // container retornava sucesso fantasma). Limiares iniciais = os do
-        // pick; CALIBRAR no robo real.
-        verify_grasp_effort_ =
-            this->declare_parameter<bool>("verify_grasp_effort", true);
         // 2026-08-31 (pedido do operador): a verificacao de esforco ao pegar
         // o cubo NO CONTAINER durante o place ("garra_vazia_no_container",
         // que ja reprovou pega valida com um dedo so) sai por default.
@@ -421,32 +418,10 @@ public:
         // ferramenta, re-deteccao da base dali, e so entao a descida.
         stack_pre_ik_tcp2_ = this->declare_parameter<bool>("place_pre_ik_tcp2", true);
         stack_pre_ik_tcp2_z_ = this->declare_parameter<double>("place_pre_ik_tcp2_z", 0.30);
-        grasp_min_effort_nm_ =
-            this->declare_parameter<double>("grasp_min_effort_nm", 0.15);
-        grasp_min_effort_increase_nm_ =
-            this->declare_parameter<double>(
-                "grasp_min_effort_increase_nm", 0.05);
-        grasp_effort_sample_duration_ =
-            this->declare_parameter<double>(
-                "grasp_effort_sample_duration", 0.4);   // 2026-11-26: 0,8 -> 0,4 s (vazia ~0,01, cheia ~0,85 Nm)
-        grasp_effort_max_age_ =
-            this->declare_parameter<double>("grasp_effort_max_age", 0.4);
-        dynamic_joint_state_subscription_ =
-            this->create_subscription<control_msgs::msg::DynamicJointState>(
-                "/dynamic_joint_states",
-                rclcpp::SensorDataQoS(),
-                std::bind(
-                    &PlaceActionServer::onDynamicJointState,
-                    this,
-                    std::placeholders::_1));
         container_state_store_ =
             std::make_unique<manip_task_execution::ContainerStateStore>(container_state_file_);
         declarePlanningDefaults();
 
-        tf_buffer_ =
-            std::make_shared<tf2_ros::Buffer>(this->get_clock());
-        tf_listener_ =
-            std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
         // 2026-11-26 (operador: "retire todas as falas do robo [...] deixar ele o mais rapido possivel"):
         // sem voz por padrao (speech_enabled:=true volta).
@@ -454,16 +429,7 @@ public:
         speech_publisher_ =
             this->create_publisher<std_msgs::msg::String>("/manip/speech", 10);
 
-        // Item 3.10 (gate da percepcao): espelho do /manip/pick_active — o
-        // gate liga a camera enquanto qualquer um dos dois estiver ativo.
-        place_active_publisher_ =
-            this->create_publisher<std_msgs::msg::Bool>(
-                "/manip/place_active",
-                rclcpp::QoS(1).transient_local().reliable());
-        task_label_publisher_ =
-            this->create_publisher<std_msgs::msg::String>(
-                "/manip/task_label", rclcpp::QoS(1).transient_local().reliable());
-        publishPlaceActive(false);
+        status_->active(false);
         // Cota (z em manip_base_link) da BORDA do container da mesa de
         // destino, para o container_detector fazer o ray-cast no plano certo.
         container_plane_z_pub_ = this->create_publisher<std_msgs::msg::Float64>(
@@ -705,21 +671,6 @@ public:
             surface_place_enabled_ ? "true" : "false", surface_grid_topic_.c_str(),
             surface_observe_poses_.size(), surface_wall_lidar_enabled_ ? "on" : "off");
 
-        camera_info_topic_ = this->declare_parameter<std::string>(
-            "camera_info_topic", "/camera/camera/color/camera_info");
-        perception_warmup_timeout_ = this->declare_parameter<double>(
-            "perception_warmup_timeout", 6.0);
-        camera_info_subscription_ =
-            this->create_subscription<sensor_msgs::msg::CameraInfo>(
-                camera_info_topic_,
-                rclcpp::SensorDataQoS(),
-                [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr) {
-                    camera_info_count_.fetch_add(1, std::memory_order_relaxed);
-                    camera_info_last_ns_.store(
-                        std::chrono::steady_clock::now()
-                            .time_since_epoch().count(),
-                        std::memory_order_relaxed);
-                });
 
         action_server_ =
             rclcpp_action::create_server<PlaceTag>(
@@ -757,15 +708,7 @@ private:
         action_server_;
     std::string container_state_file_;
     std::unique_ptr<manip_task_execution::ContainerStateStore> container_state_store_;
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-    std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_publisher_;
-    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr place_active_publisher_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr task_label_publisher_;
-    rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr
-        camera_info_subscription_;
-    std::atomic<std::uint64_t> camera_info_count_{0};
-    std::atomic<std::int64_t> camera_info_last_ns_{0};
     std::vector<std::string> shelf_table_poses_;
     std::string ik_reference_frame_;
 
@@ -1027,34 +970,33 @@ private:
     std::atomic<double> base_shift_total_{0.0};
     rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr base_shift_total_subscription_;
 
-    std::string camera_info_topic_;
-    double perception_warmup_timeout_{6.0};
     double container_place_z_offset_;
     std::unique_ptr<manip_task_execution::ManipulatorExecutionLock> execution_lock_;
+    // 2026-12-02 (limpeza): infraestrutura comum ao pick e ao place (core/).
+    std::unique_ptr<manip_task_execution::ArmMotion> motion_;
+    std::unique_ptr<manip_task_execution::TagPerception> tags_;
+    std::unique_ptr<manip_task_execution::GripperEffort> effort_;
+    std::unique_ptr<manip_task_execution::StatusPublishers> status_;
+
+    void publishStage(
+        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle, const std::string & stage)
+    {
+        manip_task_execution::publishStage<PlaceTag>(get_logger(), "[PLACE]", goal_handle, stage);
+    }
+
+    bool sleepInterruptibly(std::chrono::milliseconds duration)
+    {
+        return manip_task_execution::sleepInterruptibly(
+            duration, [this]() {return cancellationRequested();});
+    }
     bool speech_enabled_{false};
     bool skip_missing_place_tag_{true};
-    bool verify_grasp_effort_{true};
     bool verify_container_grasp_{false};
     bool stack_pre_ik_tcp2_{true};
     double stack_pre_ik_tcp2_z_{0.30};
-    double grasp_min_effort_nm_{0.15};
-    double grasp_min_effort_increase_nm_{0.05};
-    double grasp_effort_sample_duration_{0.8};
-    double grasp_effort_max_age_{0.4};
-    rclcpp::Subscription<control_msgs::msg::DynamicJointState>::SharedPtr
-        dynamic_joint_state_subscription_;
-    std::mutex effort_mutex_;
-    double motor6_effort_{0.0};
-    double motor7_effort_{0.0};
-    std::chrono::steady_clock::time_point effort_update_time_;
-    std::uint64_t effort_update_sequence_{0};
-    bool effort_available_{false};
     // Item 2.5: causa da ultima falha (vira fail_reason no result).
     std::string last_place_failure_reason_;
     std::atomic_bool cancel_requested_{false};
-    std::mutex active_interfaces_mutex_;
-    std::shared_ptr<MoveGroupInterface> active_arm_;
-    std::shared_ptr<MoveGroupInterface> active_gripper_;
 
     class ExecutionGuard
     {
@@ -1122,19 +1064,10 @@ private:
         RCLCPP_INFO(this->get_logger(), "[SPEECH] %s", text.c_str());
     }
 
-    void setActiveInterfaces(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::shared_ptr<MoveGroupInterface> & gripper)
-    {
-        std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-        active_arm_ = arm;
-        active_gripper_ = gripper;
-    }
-
     void releaseExecutionResources()
     {
-        publishPlaceActive(false);
-        publishTaskLabel("");
+        status_->active(false);
+        status_->label("");
         publishSurfaceObserve(false);
         // AUDITORIA 31/08 (espelho do pick, item 2.6): NAO zerar os MGIs —
         // manter um vivo preserva o CurrentStateMonitor aquecido e evita, a
@@ -1144,109 +1077,6 @@ private:
         execution_lock_->release();
     }
 
-
-    // 2026-11-25 (pedido do operador): rotulo do que o braco esta fazendo,
-    // para o task_viewer (janela em tela cheia durante o pick/place). Vazio
-    // = terminou (a janela fecha). Latched: quem sobe depois ve o atual.
-    void publishTaskLabel(const std::string & text)
-    {
-        std_msgs::msg::String message;
-        message.data = text;
-        task_label_publisher_->publish(message);
-    }
-
-    static std::string tagLabelName(const std::string & tag_frame)
-    {
-        return tag_frame.rfind("tag_", 0) == 0 ? "TAG " + tag_frame.substr(4) : tag_frame;
-    }
-
-    void publishPlaceActive(bool active)
-    {
-        std_msgs::msg::Bool message;
-        message.data = active;
-        place_active_publisher_->publish(message);
-    }
-
-    // Item 3.10: gemeo do waitForCameraStream do pick — ver comentario la.
-    void waitForCameraStream(const std::string & cycle_name)
-    {
-        if (perception_warmup_timeout_ <= 0.0 ||
-            this->count_publishers(camera_info_topic_) == 0)
-        {
-            return;
-        }
-
-        const auto now_ns =
-            std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto last_ns = camera_info_last_ns_.load(std::memory_order_relaxed);
-        constexpr std::int64_t kFreshNs = 500'000'000;  // 0,5 s
-        if (last_ns != 0 && (now_ns - last_ns) < kFreshNs) {
-            return;
-        }
-
-        const auto baseline = camera_info_count_.load(std::memory_order_relaxed);
-        const auto start = std::chrono::steady_clock::now();
-        const auto deadline =
-            start + std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::duration<double>(perception_warmup_timeout_));
-
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return;
-            }
-            if (camera_info_count_.load(std::memory_order_relaxed) >= baseline + 2) {
-                RCLCPP_INFO(
-                    get_logger(),
-                    "[%s] camera voltou a streamar em %.1fs",
-                    cycle_name.c_str(),
-                    std::chrono::duration<double>(
-                        std::chrono::steady_clock::now() - start).count());
-                return;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(50));
-        }
-
-        RCLCPP_WARN(
-            get_logger(),
-            "[%s] camera nao entregou frame em %.1fs (%s) — seguindo assim mesmo.",
-            cycle_name.c_str(),
-            perception_warmup_timeout_,
-            camera_info_topic_.c_str());
-    }
-
-    void stopActiveMotion()
-    {
-        std::shared_ptr<MoveGroupInterface> arm;
-        std::shared_ptr<MoveGroupInterface> gripper;
-        std::shared_ptr<MoveGroupInterface> combo;
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            arm = active_arm_;
-            gripper = active_gripper_;
-            combo = active_combo_;
-        }
-        if (arm) {
-            arm->stop();
-        }
-        if (gripper) {
-            gripper->stop();
-        }
-        if (combo) {
-            combo->stop();   // 2026-11-26: trajetoria braco+garra (arm_with_gripper)
-        }
-    }
-
-    bool sleepInterruptibly(const std::chrono::milliseconds duration)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + duration;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return false;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(50));
-        }
-        return true;
-    }
 
     void declarePlanningDefaults()
     {
@@ -1396,308 +1226,6 @@ private:
         }
     }
 
-    void publishStage(
-        const std::shared_ptr<GoalHandlePlaceTag> & goal_handle,
-        const std::string & stage)
-    {
-        auto feedback = std::make_shared<PlaceTag::Feedback>();
-        feedback->current_stage = stage;
-        goal_handle->publish_feedback(feedback);
-        RCLCPP_INFO(get_logger(), "[PLACE] stage=%s", stage.c_str());
-    }
-
-    // Auditoria 2026-08-07, item 1.2: sem prazo, o construtor do
-    // MoveGroupInterface espera o action server do move_group PARA SEMPRE.
-    // 15s folgados; no estouro devolve nullptr e o chamador falha o goal.
-    std::shared_ptr<MoveGroupInterface> makeInterfaceWithTimeout(
-        const std::string & group)
-    {
-        // Sonda ANTES de construir (teste mock 2026-08-07): sem move_group no
-        // ar, o construtor do MGI aborta o processo inteiro (SIGABRT em thread
-        // interna do MoveIt, fora do alcance do try/catch).
-        auto probe = rclcpp_action::create_client<moveit_msgs::action::MoveGroup>(
-            shared_from_this(), "move_action");
-        if (!probe->wait_for_action_server(std::chrono::seconds(15))) {
-            RCLCPP_ERROR_STREAM(
-                get_logger(),
-                "move_group ('/move_action') indisponivel em 15s — nao "
-                "construindo MoveGroupInterface('" << group << "').");
-            return nullptr;
-        }
-        try {
-            return std::make_shared<MoveGroupInterface>(
-                shared_from_this(), group,
-                std::shared_ptr<tf2_ros::Buffer>(),
-                rclcpp::Duration::from_seconds(15.0));
-        } catch (const std::exception & e) {
-            RCLCPP_ERROR_STREAM(
-                get_logger(),
-                "MoveGroupInterface('" << group << "') indisponivel em 15s: "
-                    << e.what());
-            return nullptr;
-        }
-    }
-
-    // 2026-11-26 (operador: "fazer a abertura da garra conforme o resto do
-    // manipulador se mexe"): braco + garra numa trajetoria so' (grupo
-    // arm_with_gripper do caramelo.srdf, estados = poses do braco + garra
-    // aberta). A interface e' criada UMA vez (criar MGI por goal ja' travou,
-    // 17/11). false = nao deu (sem o grupo/estado no move_group, plano ou
-    // execucao falhou): quem chama faz o caminho antigo (abre, depois move).
-    bool moveArmWithGripper(const std::string & pose, const std::string & label)
-    {
-        if (!this->get_parameter("usar_arm_with_gripper").as_bool()) {
-            return false;
-        }
-        if (!combo_iface_ && !combo_tried_) {
-            combo_tried_ = true;
-            combo_iface_ = makeInterfaceWithTimeout("arm_with_gripper");
-            if (!combo_iface_) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[BRACO+GARRA] grupo 'arm_with_gripper' indisponivel (move_group com a SRDF antiga?) "
-                    "- abro a garra e depois movo, como antes.");
-            }
-        }
-        if (!combo_iface_ || cancellationRequested()) {
-            return false;
-        }
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            active_combo_ = combo_iface_;
-        }
-        combo_iface_->clearPoseTargets();
-        combo_iface_->setStartStateToCurrentState();
-        combo_iface_->setMaxVelocityScalingFactor(1.0);
-        combo_iface_->setMaxAccelerationScalingFactor(1.0);
-        if (!combo_iface_->setNamedTarget(pose)) {
-            RCLCPP_WARN(
-                get_logger(), "[BRACO+GARRA] sem o estado '%s' em arm_with_gripper - caminho antigo.",
-                pose.c_str());
-            return false;
-        }
-        if (!planAndExecute(combo_iface_, label + " [braco+garra]")) {
-            RCLCPP_WARN(get_logger(), "[BRACO+GARRA] '%s' falhou - caminho antigo.", pose.c_str());
-            return false;
-        }
-        return true;
-    }
-
-    // 2026-11-17: pick e place criavam DUAS MoveGroupInterface novas a cada goal
-    // (as do goal anterior ficavam vivas ate' a troca) e essa criacao travou
-    // para sempre 2 vezes no robo, sempre na do gripper logo depois do "Ready
-    // ... group arm" (15:48:32 e 17:19:44; juntas, laser e move_group vivos;
-    // a 2a com 1 s de respiro entre os pedidos, entao nao era pedido colado).
-    // Sem a pilha do processo nao sei em que chamada. Agora as interfaces sao
-    // criadas no 1o goal e reaproveitadas: nada que elas guardam entre goals
-    // faz falta (alvos e start state zerados aqui; frame, prazos e escalas
-    // sao reaplicados no inicio de cada goal; a ferramenta e' sempre pedida
-    // antes de usar).
-    std::shared_ptr<MoveGroupInterface> interfaceFor(const std::string & group)
-    {
-        std::shared_ptr<MoveGroupInterface> mgi;
-        {
-            std::lock_guard<std::mutex> lock(active_interfaces_mutex_);
-            mgi = group == "arm" ? active_arm_ : active_gripper_;
-        }
-        if (!mgi) {
-            return makeInterfaceWithTimeout(group);
-        }
-        mgi->clearPoseTargets();
-        mgi->setStartStateToCurrentState();
-        return mgi;
-    }
-
-    // ---- Deadlines client-side (auditoria 2026-08-07, item 1.1) ----
-    // Espelho exato dos wrappers do pick: plan/execute do MoveGroupInterface
-    // bloqueiam SEM timeout; resposta perdida no DDS = espera infinita (e no
-    // place a thread pendurada segura o flock do braco, matando pick E place).
-    // Prazos largos: plan 25s; execute = duracao planejada x3 + 3s + 10s.
-    template<typename Fn>
-    bool runWithDeadline(Fn && fn, double timeout_s, const std::string & label)
-    {
-        auto prom = std::make_shared<std::promise<bool>>();
-        auto fut = prom->get_future();
-        std::thread(
-            [prom, fn = std::forward<Fn>(fn)]() mutable {
-                bool ok = false;
-                try {
-                    ok = fn();
-                } catch (...) {
-                }
-                try {
-                    prom->set_value(ok);
-                } catch (...) {
-                }
-            }).detach();
-        if (fut.wait_for(std::chrono::duration<double>(timeout_s)) ==
-            std::future_status::ready)
-        {
-            return fut.get();
-        }
-        RCLCPP_FATAL_STREAM(
-            get_logger(),
-            "DEADLINE de " << timeout_s << "s estourado em '" << label
-                << "'. Olhe o log do move_group ANTES de culpar a rede: "
-                   "(a) 'Controller is taking too long to execute trajectory' "
-                   "= o braco pode ter CHEGADO e o joint_trajectory_controller "
-                   "nao declarou sucesso (tolerancia/goal_time do controlador "
-                   "na Pi) — acao saudavel cortada, ajuste as constraints; "
-                   "(b) silencio no move_group = chamada realmente pendurada "
-                   "(perda DDS), e estouros repetidos pedem reiniciar o no.");
-        return false;
-    }
-
-    static double plannedTrajectoryDurationSec(const MoveGroupInterface::Plan & plan)
-    {
-        const auto & pts = plan.trajectory.joint_trajectory.points;
-        if (pts.empty()) {
-            return 0.0;
-        }
-        return rclcpp::Duration(pts.back().time_from_start).seconds();
-    }
-
-    bool planWithDeadline(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        MoveGroupInterface::Plan & plan_out,
-        const std::string & label)
-    {
-        auto plan_box = std::make_shared<MoveGroupInterface::Plan>();
-        const bool ok = runWithDeadline(
-            [iface, plan_box]() {
-                return iface->plan(*plan_box) ==
-                       moveit::core::MoveItErrorCode::SUCCESS;
-            },
-            25.0, label + " [plan]");
-        if (ok) {
-            plan_out = *plan_box;
-        } else {
-            iface->stop();
-        }
-        return ok;
-    }
-
-    bool executeWithDeadline(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        const MoveGroupInterface::Plan & plan,
-        const std::string & label)
-    {
-        const double timeout_s =
-            plannedTrajectoryDurationSec(plan) * 3.0 + 3.0 + 10.0;
-        auto plan_box = std::make_shared<MoveGroupInterface::Plan>(plan);
-        const bool ok = runWithDeadline(
-            [iface, plan_box]() {
-                return iface->execute(*plan_box) ==
-                       moveit::core::MoveItErrorCode::SUCCESS;
-            },
-            timeout_s, label + " [execute]");
-        if (!ok) {
-            iface->stop();
-        } else {
-            // 2026-10-27: o JTC da Pi devolve SUCCEEDED com os servos ainda
-            // convergindo (3,0 rad/s, goal 0,30 rad); planejar a proxima
-            // trajetoria agora rende "start point deviates > 0.01" no
-            // move_group. Espera o grupo PARAR (ver arm_settle.hpp).
-            manip_task_execution::settleAfterMove(
-                *iface, settle_params_, this->get_logger(), label,
-                [this]() { return cancellationRequested(); }, joint_cache_.get());
-        }
-        return ok;
-    }
-
-    bool planAndExecute(
-        const std::shared_ptr<MoveGroupInterface> & iface,
-        const std::string & label)
-    {
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        MoveGroupInterface::Plan plan;
-
-        if (!planWithDeadline(iface, plan, label)) {
-            RCLCPP_ERROR_STREAM(get_logger(), "Planning failed: " << label);
-            return false;
-        }
-
-        if (cancellationRequested()) {
-            return false;
-        }
-
-        const bool exec_ok = executeWithDeadline(iface, plan, label);
-        if (cancellationRequested()) {
-            return false;
-        }
-        if (!exec_ok) {
-            RCLCPP_ERROR_STREAM(get_logger(), "Execution failed: " << label);
-            return false;
-        }
-
-        return true;
-    }
-
-    // 2026-11-26 (velocidade entre movimentos): estado do braco pela HORA DE
-    // CHEGADA do joint_states (JointStateCache, arm_settle.hpp), sem esperar
-    // uma amostra com carimbo mais novo que o relogio do PC (com o relogio da
-    // Pi atrasado, cada getCurrentState(2.0) custava o atraso, ~0,43 s).
-    // Amostra velha (> 0,1 s) => o metodo antigo do MoveGroupInterface.
-    bool armStateAvailable(const std::shared_ptr<MoveGroupInterface> & arm)
-    {
-        std::vector<double> v;
-        if (joint_cache_ && joint_cache_->read(arm->getJointNames(), 0.1, v)) {
-            return true;
-        }
-        return static_cast<bool>(arm->getCurrentState(2.0));
-    }
-
-    std::vector<double> currentArmJoints(const std::shared_ptr<MoveGroupInterface> & arm)
-    {
-        std::vector<double> v;
-        if (joint_cache_ && joint_cache_->read(arm->getJointNames(), 0.1, v)) {
-            return v;
-        }
-        return arm->getCurrentJointValues();
-    }
-
-    /// Move o braco para um alvo em espaco de juntas (5 valores) planejando
-    /// pelo MoveIt — mantem checagem de colisao, deadlines e retries.
-    /// Espelho do moveToJointTarget validado no no de pick (2026-08-17).
-    bool moveToJointTarget(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        if (cancellationRequested()) {
-            return false;
-        }
-        if (!armStateAvailable(arm)) {
-            RCLCPP_ERROR(
-                this->get_logger(),
-                "Sem estado atual do braco antes de '%s'.", label.c_str());
-            return false;
-        }
-
-        arm->setStartStateToCurrentState();
-        arm->setEndEffectorLink("tcp");
-        arm->setJointValueTarget(std::vector<double>(q.begin(), q.end()));
-        if (planAndExecute(arm, label)) {
-            return true;
-        }
-
-        // Loga o erro por junta para o teste apontar o culpado na hora
-        // (mesma telemetria do pick, 2026-08-13).
-        const std::vector<double> atual = arm->getCurrentJointValues();
-        for (std::size_t i = 0; i < q.size() && i < atual.size(); ++i) {
-            const double erro = atual[i] - q[i];
-            RCLCPP_ERROR(
-                this->get_logger(),
-                "[%s] j%zu alvo=%.4f atual=%.4f erro=%+.4f rad%s",
-                label.c_str(), i + 1, q[i], atual[i], erro,
-                std::abs(erro) > 0.10 ? "  <-- FORA da tolerancia 0.10" : "");
-        }
-        return false;
-    }
-
     static bool isContainerTarget(const std::string & target)
     {
         if (target.size() <= 2 || target[0] != 'c' || target[1] != 't') {
@@ -1749,271 +1277,14 @@ private:
         const std::shared_ptr<MoveGroupInterface> & arm,
         const std::string & label)
     {
-        const auto factor = [this](const char * name) {
-                return std::clamp(this->get_parameter(name).as_double(), 0.05, 1.0);
-            };
-        const double vel = factor("shelf_velocity_scaling");
-        const double acc = factor("shelf_acceleration_scaling");
-        RCLCPP_INFO(
-            get_logger(), "[SHELF] %s com velocidade %.2f / aceleracao %.2f.",
-            label.c_str(), vel, acc);
-        arm->setMaxVelocityScalingFactor(vel);
-        arm->setMaxAccelerationScalingFactor(acc);
-        const bool ok = planAndExecute(arm, label);
-        arm->setMaxVelocityScalingFactor(1.0);
-        arm->setMaxAccelerationScalingFactor(1.0);
-        return ok;
+        return motion_->planAndExecuteScaled(
+            arm, "[SHELF] " + label, get_parameter("shelf_velocity_scaling").as_double(),
+            get_parameter("shelf_acceleration_scaling").as_double());
     }
 
     static constexpr const char * kShelfWaypointPose = "pirocao";
 
-    geometry_msgs::msg::TransformStamped getTagTransform(
-        const std::string & reference_frame,
-        const std::string & tag_frame) const
-    {
-        return tf_buffer_->lookupTransform(
-            reference_frame,
-            tag_frame,
-            tf2::TimePointZero,
-            tf2::durationFromSec(0.5));
-    }
-
-    bool waitForTagTransform(
-        const std::string & reference_frame,
-        const std::string & tag_frame,
-        geometry_msgs::msg::TransformStamped & out_tf,
-        const std::chrono::milliseconds timeout,
-        const std::chrono::milliseconds retry_period,
-        const std::string & cycle_name)
-    {
-        const auto start = std::chrono::steady_clock::now();
-        tf2::TransformException last_ex("unknown TF error");
-        double stale_age_sec = -1.0;
-
-        while (std::chrono::steady_clock::now() - start < timeout) {
-            if (cancellationRequested()) {
-                RCLCPP_WARN(
-                    get_logger(),
-                    "[%s] canceled while waiting for TF",
-                    cycle_name.c_str());
-                return false;
-            }
-            try {
-                out_tf = getTagTransform(reference_frame, tag_frame);
-                // Transform existir nao basta: precisa ser deteccao RECENTE.
-                const double age_sec =
-                    (this->get_clock()->now() - rclcpp::Time(out_tf.header.stamp)).seconds();
-                // 2026-11-16 (run_20261116_180232): com o carimbo da camera
-                // ADIANTADO (ate' 2,6 s) a idade fica negativa, passava aqui e
-                // a tag era cruzada com a pose do braco de outro instante
-                // (tag "5 cm mais baixa e girada 36 graus": o braco afundou na
-                // mesa). Idade valida = de -0,15 s ate' o maximo.
-                if (age_sec <= max_tag_age_sec_ && age_sec >= kMinTagAgeSec) {
-                    return true;
-                }
-                stale_age_sec = age_sec;
-            } catch (const tf2::TransformException & ex) {
-                last_ex = ex;
-            }
-
-            if (!sleepInterruptibly(retry_period)) {
-                return false;
-            }
-        }
-
-        if (stale_age_sec >= 0.0) {
-            RCLCPP_ERROR_STREAM(
-                get_logger(),
-                "[" << cycle_name << "] Tag " << tag_frame
-                    << " vista pela ultima vez ha " << stale_age_sec
-                    << " s (max " << max_tag_age_sec_
-                    << " s) — a camera NAO esta vendo a tag agora"
-                    << (stale_age_sec < 0.0 ?
-                    " (idade NEGATIVA: o carimbo da camera esta' adiantado em relacao ao relogio)." :
-                    "."));
-        } else {
-            RCLCPP_ERROR_STREAM(
-                get_logger(),
-                "[" << cycle_name << "] Timed out waiting TF "
-                    << reference_frame << " <- " << tag_frame
-                    << " after " << timeout.count() << " ms. Last error: "
-                    << last_ex.what());
-        }
-        return false;
-    }
-
-    double max_tag_age_sec_{1.0};
     /// Carimbo no futuro alem disto = relogio da camera fora de sincronia: leitura recusada.
-    static constexpr double kMinTagAgeSec = -0.15;
-    manip_task_execution::ArmSettleParams settle_params_;
-    std::unique_ptr<manip_task_execution::JointStateCache> joint_cache_;
-    std::shared_ptr<MoveGroupInterface> combo_iface_;   ///< arm_with_gripper (criada 1x)
-    std::shared_ptr<MoveGroupInterface> active_combo_;  ///< para o stop no cancelamento
-    bool combo_tried_{false};
-
-    /// Leitura da tag por MEDIANA de varias deteccoes (2026-09-14).
-    ///
-    /// POR QUE: o empilhamento derivava o alvo de UMA transform
-    /// (waitForTagTransform devolve a primeira leitura com idade <=
-    /// max_tag_age_sec_). Todo o ruido daquele quadro de AprilTag — que e'
-    /// maior em z e no yaw do que em x/y — entrava direto na cota da pilha,
-    /// sem nenhuma chance de ser filtrado depois: o passo seguinte ja e' a
-    /// descida e a soltura.
-    ///
-    /// O QUE MUDA:
-    ///  - junta leituras DISTINTAS (dedupe por stamp) numa janela `dwell`;
-    ///  - `not_before` descarta o que foi visto ANTES de o braco parar. Sem
-    ///    isso a "re-deteccao" de perto podia devolver, legitimamente, a
-    ///    medida tirada de longe: uma leitura de ate 1 s atras passa no teste
-    ///    de idade. Mesma defesa que observeTableObstacles ja usa;
-    ///  - mediana por componente (imune a outlier, ao contrario da media);
-    ///  - a rotacao devolvida e' a da amostra cujo yaw e' a mediana dos yaws
-    ///    (medoide), para nao inventar uma orientacao que nenhuma leitura viu
-    ///    e preservar a normalizacao de yaw feita rio abaixo;
-    ///  - dispersao acima de `max_spread` = tag sendo vista mal (angulo
-    ///    rasante, borrao, oclusao parcial): recusa em vez de entregar um
-    ///    numero ruim com cara de bom.
-    ///
-    /// Devolve false em cancelamento, timeout ou dispersao alta.
-    bool sampleTagTransformMedian(
-        const std::string & reference_frame,
-        const std::string & tag_frame,
-        geometry_msgs::msg::TransformStamped & out_tf,
-        const std::chrono::milliseconds timeout,
-        const std::chrono::milliseconds dwell,
-        const std::optional<rclcpp::Time> & not_before,
-        const std::size_t min_samples,
-        const double max_spread_m,
-        const std::string & cycle_name)
-    {
-        std::vector<geometry_msgs::msg::TransformStamped> samples;
-        rclcpp::Time last_stamp(0, 0, this->get_clock()->get_clock_type());
-
-        // `timeout` e' a espera ate a tag APARECER; `dwell` e' a janela de
-        // coleta que comeca na primeira leitura valida. Sem essa separacao,
-        // uma tag que demora a ser vista gastaria a janela inteira esperando.
-        const auto hard_deadline = std::chrono::steady_clock::now() + timeout;
-        std::optional<std::chrono::steady_clock::time_point> collect_until;
-        while (std::chrono::steady_clock::now() < hard_deadline) {
-            if (cancellationRequested()) {
-                RCLCPP_WARN(get_logger(), "[%s] cancelado durante a amostragem da tag", cycle_name.c_str());
-                return false;
-            }
-            try {
-                const geometry_msgs::msg::TransformStamped tf =
-                    getTagTransform(reference_frame, tag_frame);
-                const rclcpp::Time stamp(tf.header.stamp);
-                const double age = (this->get_clock()->now() - stamp).seconds();
-                const bool nova = samples.empty() || stamp > last_stamp;
-                const bool recente = age <= max_tag_age_sec_ && age >= kMinTagAgeSec;
-                const bool pos_parada = !not_before || stamp >= *not_before;
-                if (nova && recente && pos_parada) {
-                    samples.push_back(tf);
-                    last_stamp = stamp;
-                    if (!collect_until) {
-                        collect_until = std::chrono::steady_clock::now() + dwell;
-                    }
-                }
-            } catch (const tf2::TransformException &) {
-                // sem TF ainda: continua tentando ate o fim da espera
-            }
-            if (collect_until && std::chrono::steady_clock::now() >= *collect_until) {
-                break;
-            }
-            if (!sleepInterruptibly(std::chrono::milliseconds(30))) {
-                return false;
-            }
-        }
-
-        if (samples.size() < min_samples) {
-            RCLCPP_WARN(
-                get_logger(),
-                "[%s] so %zu leitura(s) distinta(s) de %s em %ld ms de janela (minimo %zu) — "
-                "medida nao confiavel.",
-                cycle_name.c_str(), samples.size(), tag_frame.c_str(),
-                static_cast<long>(dwell.count()), min_samples);
-            return false;
-        }
-
-        auto median = [](std::vector<double> v) {
-                std::sort(v.begin(), v.end());
-                const std::size_t n = v.size();
-                return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
-            };
-
-        std::vector<double> xs, ys, zs, yaws;
-        xs.reserve(samples.size());
-        ys.reserve(samples.size());
-        zs.reserve(samples.size());
-        yaws.reserve(samples.size());
-        for (const auto & tf : samples) {
-            xs.push_back(tf.transform.translation.x);
-            ys.push_back(tf.transform.translation.y);
-            zs.push_back(tf.transform.translation.z);
-            yaws.push_back(
-                manip_task_execution::projectedFrameYaw(
-                    Eigen::Quaterniond(
-                        tf.transform.rotation.w, tf.transform.rotation.x,
-                        tf.transform.rotation.y, tf.transform.rotation.z)
-                    .toRotationMatrix()));
-        }
-        const double mx = median(xs);
-        const double my = median(ys);
-        const double mz = median(zs);
-
-        // Dispersao: maior afastamento de uma leitura em relacao a mediana.
-        double spread_xy = 0.0;
-        double spread_z = 0.0;
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            spread_xy = std::max(spread_xy, std::hypot(xs[i] - mx, ys[i] - my));
-            spread_z = std::max(spread_z, std::abs(zs[i] - mz));
-        }
-        if (max_spread_m > 0.0 && std::max(spread_xy, spread_z) > max_spread_m) {
-            RCLCPP_WARN(
-                get_logger(),
-                "[%s] %s com dispersao alta (xy %.1f mm, z %.1f mm > %.1f mm) em %zu leituras — "
-                "a camera esta vendo a tag mal.",
-                cycle_name.c_str(), tag_frame.c_str(), spread_xy * 1000.0, spread_z * 1000.0,
-                max_spread_m * 1000.0, samples.size());
-            return false;
-        }
-
-        // Yaw: mediana desembrulhada em torno da primeira leitura (evita que
-        // +179 e -179 graus produzam uma mediana no lado oposto do circulo).
-        const double yaw_ref = yaws.front();
-        std::vector<double> yaw_unwrapped;
-        yaw_unwrapped.reserve(yaws.size());
-        for (const double y : yaws) {
-            double d = y - yaw_ref;
-            while (d > M_PI) { d -= 2.0 * M_PI; }
-            while (d < -M_PI) { d += 2.0 * M_PI; }
-            yaw_unwrapped.push_back(d);
-        }
-        const double yaw_med = yaw_ref + median(yaw_unwrapped);
-
-        std::size_t medoid = 0;
-        double best_dy = std::numeric_limits<double>::max();
-        for (std::size_t i = 0; i < yaws.size(); ++i) {
-            double d = std::abs(yaw_ref + yaw_unwrapped[i] - yaw_med);
-            if (d < best_dy) {
-                best_dy = d;
-                medoid = i;
-            }
-        }
-
-        out_tf = samples[medoid];
-        out_tf.transform.translation.x = mx;
-        out_tf.transform.translation.y = my;
-        out_tf.transform.translation.z = mz;
-
-        RCLCPP_INFO(
-            get_logger(),
-            "[%s] %s por MEDIANA de %zu leituras: [%.4f %.4f %.4f] yaw=%.3f "
-            "(dispersao xy %.1f mm, z %.1f mm)",
-            cycle_name.c_str(), tag_frame.c_str(), samples.size(), mx, my, mz, yaw_med,
-            spread_xy * 1000.0, spread_z * 1000.0);
-        return true;
-    }
 
     // moveToTarget (setPoseTarget + fallback setApproximateJointValueTarget)
     // REMOVIDO em 2026-08-17: o fallback aproximado e o anti-padrao que ja
@@ -2070,7 +1341,7 @@ private:
             target.x(), target.y(), target.z(), target_yaw,
             q[0], q[1], q[2], q[3], q[4]);
 
-        return moveToJointTarget(arm, q, label);
+        return motion_->moveToJoints(arm, q, label);
     }
 
     // =====================================================================
@@ -2176,66 +1447,6 @@ private:
         return a;
     }
 
-    /// Pedido do operador 2026-08-21: no place em mesa o motor 2 (ombro) e o
-    /// ULTIMO a se mover — primeiro j1/j3/j4/j5 com o ombro parado (o braco se
-    /// arruma por cima da mesa), depois so o j2 desce ate o alvo. Sem estado
-    /// atual, cai no movimento unico.
-    /// Sequencia de recolhimento para pegar_obj:
-    /// posiciona j2..j5 com a base (j1) parada e gira j1 somente no fim.
-    /// Assim, depois que o bloco ja esta na garra, o braco nao o varre pela
-    /// mesa enquanto ainda esta estendido. Sem joint_states, mantem o
-    /// movimento unico como fallback seguro.
-    bool moveToJointTargetJoint1Last(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        if (!armStateAvailable(arm)) {
-            RCLCPP_WARN(get_logger(), "[%s] sem estado atual — movimento unico.", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        const std::vector<double> cur = currentArmJoints(arm);
-        if (cur.size() < 5) {
-            RCLCPP_WARN(get_logger(), "[%s] estado atual incompleto — movimento unico.", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-
-        std::array<double, 5> first = q;
-        first[0] = cur[0];
-        bool other_joint_moves = false;
-        for (std::size_t i = 1; i < first.size(); ++i) {
-            other_joint_moves = other_joint_moves || std::abs(first[i] - cur[i]) > 1e-3;
-        }
-        if (other_joint_moves && !moveToJointTarget(arm, first, label + " [j1 parada]")) {
-            return false;
-        }
-        return moveToJointTarget(arm, q, label + " [j1 por ultimo]");
-    }
-
-    bool moveToJointTargetJoint2Last(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        const auto state = arm->getCurrentState(2.0);
-        std::vector<double> cur;
-        if (state) {
-            state->copyJointGroupPositions(arm->getName(), cur);
-        }
-        if (cur.size() < 5) {
-            RCLCPP_WARN(get_logger(), "[%s] sem estado atual — movimento unico (j2 junto).", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        std::array<double, 5> first = q;
-        first[1] = cur[1];
-        if (std::abs(first[1] - q[1]) > 1e-3) {
-            if (!moveToJointTarget(arm, first, label + " [j2 parado]")) {
-                return false;
-            }
-        }
-        return moveToJointTarget(arm, q, label + " [j2 por ultimo]");
-    }
-
     /// Desloca `target` (x,y) para um dos candidatos de
     /// container_slot_offsets_{long,short}_m, expressos no eixo longo/curto do
     /// container (yaw do frame). Sem bloco anterior na memoria: candidato 0.
@@ -2263,7 +1474,7 @@ private:
             const std::string floor_frame = this->get_parameter("surface_floor_frame").as_string();
             try {
                 // Chao = origem do base_footprint; z dele no frame do IK (URDF).
-                const auto tf = tf_buffer_->lookupTransform(
+                const auto tf = tags_->tfBuffer()->lookupTransform(
                     ik_reference_frame_, floor_frame, tf2::TimePointZero, tf2::durationFromSec(0.5));
                 const double tampo = tf.transform.translation.z + h;
                 const double max_diff = this->get_parameter("surface_altura_medida_max_diff_m").as_double();
@@ -2473,79 +1684,6 @@ private:
         return ranked;
     }
 
-    /// Como moveToJointTargetJoint2Last, mas segurando ombro (j2) E cotovelo
-    /// (j3): primeiro base/punho (j1, j4, j5) com o braco na altura atual, so'
-    /// depois j2+j3 juntos. Evita que o cotovelo abaixe o TCP enquanto a base
-    /// ainda gira (esbarrou na parede do container em 25/08).
-    bool moveToJointTargetJoints23Last(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        const auto state = arm->getCurrentState(2.0);
-        std::vector<double> cur;
-        if (state) {
-            state->copyJointGroupPositions(arm->getName(), cur);
-        }
-        if (cur.size() < 5) {
-            RCLCPP_WARN(get_logger(), "[%s] sem estado atual — movimento unico (j2/j3 juntos).", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        std::array<double, 5> first = q;
-        first[1] = cur[1];
-        first[2] = cur[2];
-        if (std::abs(first[1] - q[1]) > 1e-3 || std::abs(first[2] - q[2]) > 1e-3) {
-            if (!moveToJointTarget(arm, first, label + " [j2/j3 parados]")) {
-                return false;
-            }
-        }
-        return moveToJointTarget(arm, q, label + " [j2/j3 por ultimo]");
-    }
-
-    /// Inverso de moveToJointTargetJoints23Last: primeiro ombro+cotovelo (j2,
-    /// j3) com base/punho parados (sobe na vertical), depois j1/j4/j5.
-    bool moveToJointTargetJoints23First(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::array<double, 5> & q,
-        const std::string & label)
-    {
-        const auto state = arm->getCurrentState(2.0);
-        std::vector<double> cur;
-        if (state) {
-            state->copyJointGroupPositions(arm->getName(), cur);
-        }
-        if (cur.size() < 5) {
-            RCLCPP_WARN(get_logger(), "[%s] sem estado atual — movimento unico.", label.c_str());
-            return moveToJointTarget(arm, q, label);
-        }
-        std::array<double, 5> first{cur[0], q[1], q[2], cur[3], cur[4]};
-        if (std::abs(first[1] - cur[1]) > 1e-3 || std::abs(first[2] - cur[2]) > 1e-3) {
-            if (!moveToJointTarget(arm, first, label + " [so j2/j3]")) {
-                return false;
-            }
-        }
-        return moveToJointTarget(arm, q, label + " [resto]");
-    }
-
-    /// Juntas j1..j5 de uma pose nomeada do SRDF (false se faltar alguma).
-    bool namedPoseJoints(
-        const std::shared_ptr<MoveGroupInterface> & arm,
-        const std::string & name,
-        std::array<double, 5> & q) const
-    {
-        static const std::array<const char *, 5> kJoints{
-            "manip_joint1", "manip_joint2", "manip_joint3", "manip_joint4", "manip_joint5"};
-        const std::map<std::string, double> jv = arm->getNamedTargetValues(name);
-        for (std::size_t i = 0; i < kJoints.size(); ++i) {
-            const auto it = jv.find(kJoints[i]);
-            if (it == jv.end()) {
-                return false;
-            }
-            q[i] = it->second;
-        }
-        return true;
-    }
-
     /// Poses nomeadas do SRDF que pertencem a mesa `base` (base, base.1,
     /// base.2, ...), com a FK do TCP no frame da base do braco. Nunca decide
     /// pelo sufixo: na Mesa5 o .1 e a ESQUERDA e o .2 a direita, ao contrario
@@ -2644,7 +1782,7 @@ private:
 
     /// Olha a mesa pelo TF: para cada frame conhecido, a transform mais
     /// recente SEM esperar (TimePointZero, sem timeout) e so se foi vista
-    /// agora (max_tag_age_sec_). Janela curta para nao depender de um unico
+    /// agora (tags_->maxTagAge()). Janela curta para nao depender de um unico
     /// quadro. `not_before` descarta deteccoes de antes de o braco parar
     /// (com 0,3 s de tolerancia: tag vista na chegada e depois ocluida pelo
     /// bloco ainda vale). Devolve false so em cancelamento.
@@ -2654,7 +1792,7 @@ private:
         const std::optional<rclcpp::Time> & not_before,
         std::map<std::string, TableObstacle> & out)
     {
-        waitForCameraStream("PLACE slot");
+        tags_->waitForCameraStream("PLACE slot");
 
         const auto deadline =
             std::chrono::steady_clock::now() +
@@ -2667,19 +1805,19 @@ private:
                 if (frame.empty() || frame == carried_tag) {
                     continue;
                 }
-                if (!tf_buffer_->canTransform(ik_reference_frame_, frame, tf2::TimePointZero)) {
+                if (!tags_->tfBuffer()->canTransform(ik_reference_frame_, frame, tf2::TimePointZero)) {
                     continue;
                 }
                 geometry_msgs::msg::TransformStamped tf;
                 try {
-                    tf = tf_buffer_->lookupTransform(
+                    tf = tags_->tfBuffer()->lookupTransform(
                         ik_reference_frame_, frame, tf2::TimePointZero);
                 } catch (const tf2::TransformException &) {
                     continue;
                 }
                 const rclcpp::Time stamp(tf.header.stamp);
                 const double age = (now - stamp).seconds();
-                if (age > max_tag_age_sec_ || age < kMinTagAgeSec) {
+                if (age > tags_->maxTagAge() || age < manip_task_execution::TagPerception::kMinAge) {
                     continue;  // tag velha no buffer = fantasma
                 }
                 if (not_before &&
@@ -2877,7 +2015,7 @@ private:
         const std::shared_ptr<GoalHandlePlaceTag> & goal_handle)
     {
         publishStage(goal_handle, "going_table_slot");
-        if (!moveToJointTargetJoint2Last(arm, slot.q, "go slot " + slot.name)) {
+        if (!motion_->moveJointsLast(arm, slot.q, {1}, "go slot " + slot.name)) {
             return false;
         }
 
@@ -2911,7 +2049,7 @@ private:
                 publishStage(goal_handle, "going_table_slot_retry");
                 arm->setStartStateToCurrentState();
                 arm->setNamedTarget(slot.name);
-                if (!planAndExecute(arm, "re-go slot " + slot.name)) {
+                if (!motion_->planAndExecute(arm, "re-go slot " + slot.name)) {
                     return false;
                 }
             }
@@ -3028,13 +2166,13 @@ private:
                 enum_error.c_str(), table_pose.c_str());
             speak("~Indo para a pose de entrega " + spokenTargetName(table_pose));
             std::array<double, 5> q{};
-            if (namedPoseJoints(arm, table_pose, q)) {
-                return moveToJointTargetJoint2Last(arm, q, "go " + table_pose);
+            if (manip_task_execution::ArmMotion::namedPoseJoints(arm, table_pose, q)) {
+                return motion_->moveJointsLast(arm, q, {1}, "go " + table_pose);
             }
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(table_pose);
-            return planAndExecute(arm, "go " + table_pose);
+            return motion_->planAndExecute(arm, "go " + table_pose);
         }
         for (const auto & c : candidates) {
             RCLCPP_INFO(
@@ -3107,7 +2245,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pegar_obj");
-        if (!planAndExecute(arm, "recover pegar_obj before 2nd slot")) {
+        if (!motion_->planAndExecute(arm, "recover pegar_obj before 2nd slot")) {
             return false;
         }
         return tryPlaceAtSlot(arm, second, candidates, obstacles, table_pose, goal_handle);
@@ -3139,7 +2277,7 @@ private:
                         "[SLOT] XY livre [%+.3f %.3f %+.3f] margem %+.1f cm -> j [%.4f %.4f %.4f %.4f %.4f]",
                         p.x(), p.y(), p.z(), m * 100.0, q[0], q[1], q[2], q[3], q[4]);
                     publishStage(goal_handle, "place_free_xy");
-                    bool ok = moveToJointTargetJoint2Last(arm, q, "place free xy " + table_pose);
+                    bool ok = motion_->moveJointsLast(arm, q, {1}, "place free xy " + table_pose);
                     if (ok) {
                         if (!sleepInterruptibly(std::chrono::milliseconds(300))) {
                             return false;
@@ -3163,7 +2301,7 @@ private:
                     arm->setStartStateToCurrentState();
                     arm->setEndEffectorLink("tcp");
                     arm->setNamedTarget("pegar_obj");
-                    if (!planAndExecute(arm, "recover pegar_obj after free xy")) {
+                    if (!motion_->planAndExecute(arm, "recover pegar_obj after free xy")) {
                         return false;
                     }
                 } else {
@@ -3429,7 +2567,7 @@ private:
         }
         geometry_msgs::msg::TransformStamped tf;
         try {
-            tf = tf_buffer_->lookupTransform(ik_reference_frame_, scan->header.frame_id, tf2::TimePointZero);
+            tf = tags_->tfBuffer()->lookupTransform(ik_reference_frame_, scan->header.frame_id, tf2::TimePointZero);
         } catch (const tf2::TransformException & ex) {
             RCLCPP_WARN(get_logger(), "[SUPERFICIE] LiDAR: sem TF %s <- %s (%s).",
                 ik_reference_frame_.c_str(), scan->header.frame_id.c_str(), ex.what());
@@ -3531,7 +2669,7 @@ private:
         Eigen::Vector3d p_named(0.0, 0.30, target_z);
         {
             std::array<double, 5> q_named{};
-            if (namedPoseJoints(arm, table_pose, q_named)) {
+            if (manip_task_execution::ArmMotion::namedPoseJoints(arm, table_pose, q_named)) {
                 Eigen::Matrix3d rot;
                 manip_task_execution::forwardKinematics(
                     q_named, manip_task_execution::ArmModel{}, p_named, rot);
@@ -3605,7 +2743,7 @@ private:
 
         publishStage(goal_handle, "surface_observing");
         speak("~Olhando a mesa para achar um lugar livre");
-        waitForCameraStream("PLACE superficie");
+        tags_->waitForCameraStream("PLACE superficie");
         publishSurfaceObserve(true);
 
         std::vector<std::string> poses = surface_observe_poses_;
@@ -3627,7 +2765,7 @@ private:
                 if (pose != "pegar_obj") {
                     surface_arm_moved_ = true;
                 } 
-                if (!planAndExecute(arm, "surface observe " + pose)) {
+                if (!motion_->planAndExecute(arm, "surface observe " + pose)) {
                     publishSurfaceObserve(false);
                     return SurfaceOutcome::kMoveFailed;
                 }
@@ -3861,7 +2999,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pegar_obj");
-            if (!planAndExecute(arm, "surface return pegar_obj before approach")) {
+            if (!motion_->planAndExecute(arm, "surface return pegar_obj before approach")) {
                 return SurfaceOutcome::kMoveFailed;
             }
             surface_arm_moved_ = false;
@@ -3879,10 +3017,10 @@ private:
                 ch.target.x(), ch.target.y(), ch.target.z(), ch.tilt * 180.0 / M_PI,
                 ch.cand.clearance_obstacle_m * 100.0, ch.cand.clearance_edge_m * 100.0,
                 ch.cand.depth_from_front_m * 100.0, surface_pre_lift_m_ * 1000.0);
-            if (!moveToJointTargetJoints23Last(arm, ch.q_lift, "surface above target")) {
+            if (!motion_->moveJointsLast(arm, ch.q_lift, {1, 2}, "surface above target")) {
                 return SurfaceOutcome::kMoveFailed;
             }
-            if (!moveToJointTarget(arm, ch.q, "surface descend")) {
+            if (!motion_->moveToJoints(arm, ch.q, "surface descend")) {
                 return SurfaceOutcome::kMoveFailed;
             }
             Eigen::Vector3d actual = ch.target;
@@ -3899,12 +3037,12 @@ private:
                     "[SUPERFICIE] chegada fora da tolerancia (xy %.1f cm > %.1f ou z %.1f cm > %.1f) — subindo.",
                     err_xy * 100.0, surface_arrival_xy_tolerance_m_ * 100.0,
                     err_z * 100.0, surface_arrival_z_tolerance_m_ * 100.0);
-                (void)moveToJointTarget(arm, ch.q_lift, "surface back up (arrival)");
+                (void)motion_->moveToJoints(arm, ch.q_lift, "surface back up (arrival)");
                 publishStage(goal_handle, "surface_recover_pegar_obj");
                 arm->setStartStateToCurrentState();
                 arm->setEndEffectorLink("tcp");
                 arm->setNamedTarget("pegar_obj");
-                if (!planAndExecute(arm, "surface recover pegar_obj")) {
+                if (!motion_->planAndExecute(arm, "surface recover pegar_obj")) {
                     return SurfaceOutcome::kMoveFailed;
                 }
                 if (a + 1 < feasible.size() && a + 1 < 2) {
@@ -3972,7 +3110,7 @@ private:
         const std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
     {
         if (stack_tag_samples_ > 1) {
-            if (sampleTagTransformMedian(
+            if (tags_->sampleMedian(
                     ik_reference_frame_, base_frame, out_tf, timeout,
                     std::chrono::milliseconds(std::max(100, stack_tag_dwell_ms_)),
                     not_before, static_cast<std::size_t>(stack_tag_samples_),
@@ -3985,7 +3123,7 @@ private:
                 "[%s] sem mediana confiavel — caindo para leitura unica (menos precisa).",
                 cycle_name.c_str());
         }
-        return sampleTagTransformMedian(
+        return tags_->sampleMedian(
             ik_reference_frame_, base_frame, out_tf, timeout,
             std::chrono::milliseconds(0), not_before, 1, 0.0, cycle_name + " (1 leitura)");
     }
@@ -4023,7 +3161,7 @@ private:
             speak(
                 isReferenceKind(kind) ? "Procurando a marca da pilha" :
                 "Procurando o bloco de baixo " + spokenTargetName(base_frame));
-            waitForCameraStream("PLACE");
+            tags_->waitForCameraStream("PLACE");
         }
         if (!preseen &&
             !stackReadBase(base_frame, base_tf, std::nullopt, "stack detect " + base_frame))
@@ -4071,7 +3209,7 @@ private:
             arm->setNamedTarget(
                 base_tf.transform.translation.x > 0.0 ? "tag_direita" : "tag_esquerda");
             stack_arm_moved_ = true;
-            if (!planAndExecute(arm, "stack go tag_lateral")) {
+            if (!motion_->planAndExecute(arm, "stack go tag_lateral")) {
                 return StackOutcome::kMoveFailed;
             }
             const rclcpp::Time parou_lateral = this->get_clock()->now();
@@ -4160,7 +3298,7 @@ private:
                 xy_corr.x() * 1000.0, xy_corr.y() * 1000.0);
         }
         // Pela memoria nao ha' yaw: mantem a linha dos dedos atual.
-        double base_yaw = from_memory ? finger_yaw_now.value_or(0.0) : frameYaw(base_tf);
+        double base_yaw = from_memory ? finger_yaw_now.value_or(0.0) : manip_task_execution::TagPerception::yaw(base_tf);
 
         // Nivel da pilha (2026-10-21): cubos abaixo pela cadeia 'stack:' da
         // memoria (base sem registro conta como 1 cubo). So' aviso: o
@@ -4210,7 +3348,7 @@ private:
                     stack_pre_ik_tcp2_z_, tilt_pre * 180.0 / M_PI,
                     (stack_pre_ik_tcp2_z_ - manip_task_execution::ArmModel{}.tcp_z) * 1000.0);
                 stack_arm_moved_ = true;
-                if (!moveToJointTarget(arm, q_pre, "stack pre tcp2 " + base_frame)) {
+                if (!motion_->moveToJoints(arm, q_pre, "stack pre tcp2 " + base_frame)) {
                     return StackOutcome::kMoveFailed;
                 }
                 publishStage(goal_handle, "stack_re_detecting_at_tcp2");
@@ -4361,7 +3499,7 @@ private:
             if (std::abs(so_j1[0] - cur_j[0]) > 1e-3) {
                 publishStage(goal_handle, "stack_j1_aim");
                 stack_arm_moved_ = true;
-                if (!moveToJointTarget(arm, so_j1, "stack aim j1 " + base_frame)) {
+                if (!motion_->moveToJoints(arm, so_j1, "stack aim j1 " + base_frame)) {
                     return StackOutcome::kMoveFailed;
                 }
             }
@@ -4417,13 +3555,13 @@ private:
         speak("~Levando o bloco para cima da pilha");
         // Todas as juntas juntas (pedido do operador 2026-08-24) — sem o
         // "j2 por ultimo" dos slots.
-        if (!moveToJointTarget(arm, q_lift, "stack pre-pose above " + base_frame)) {
+        if (!motion_->moveToJoints(arm, q_lift, "stack pre-pose above " + base_frame)) {
             return StackOutcome::kMoveFailed;
         }
         stack_lift_q_ = q_lift;  // subida apos soltar
 
         publishStage(goal_handle, "stack_final_approach");
-        if (!moveToJointTarget(arm, q_final, "stack descend onto " + base_frame)) {
+        if (!motion_->moveToJoints(arm, q_final, "stack descend onto " + base_frame)) {
             return StackOutcome::kMoveFailed;
         }
 
@@ -4463,7 +3601,7 @@ private:
                 err < 0.0 ? "sem joint_states para conferir"
                           : (std::to_string(err * 100.0).substr(0, 4) + " cm do alvo").c_str(),
                 stack_arrival_tolerance_m_ * 100.0);
-            (void)moveToJointTarget(arm, q_lift, "stack back up (arrival)");
+            (void)motion_->moveToJoints(arm, q_lift, "stack back up (arrival)");
             stack_lift_q_.reset();
             return StackOutcome::kNoIk;
         }
@@ -4519,13 +3657,13 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pegar_obj");
-        if (!planAndExecute(arm, "go pegar_obj (olhar a base da pilha)")) {
+        if (!motion_->planAndExecute(arm, "go pegar_obj (olhar a base da pilha)")) {
             RCLCPP_WARN(
                 get_logger(),
                 "[STACK] nao cheguei a pegar_obj para olhar a base — leio depois de pegar o bloco.");
             return !cancellationRequested();
         }
-        waitForCameraStream("PLACE");
+        tags_->waitForCameraStream("PLACE");
         const rclcpp::Time parou = this->get_clock()->now();
         if (!sleepInterruptibly(std::chrono::milliseconds(std::max(0, stack_settle_ms_)))) {
             return false;
@@ -4569,7 +3707,7 @@ private:
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(tf.transform.translation.x > 0.0 ? "tag_direita" : "tag_esquerda");
             moved = true;
-            if (planAndExecute(arm, "stack pre_observe tag_lateral")) {
+            if (motion_->planAndExecute(arm, "stack pre_observe tag_lateral")) {
                 const rclcpp::Time parou_lateral = this->get_clock()->now();
                 if (!sleepInterruptibly(std::chrono::milliseconds(std::max(0, stack_settle_ms_)))) {
                     return false;
@@ -4596,7 +3734,7 @@ private:
             // ele caber inteiro na imagem.
             const Eigen::Vector3d recuo_furo = pp_slot ?
                 Eigen::Vector3d(
-                pp_tag_ate_o_furo_m_ * ppEixoParaFora(framePosition(tf), frameYaw(tf))) :
+                pp_tag_ate_o_furo_m_ * ppEixoParaFora(manip_task_execution::TagPerception::position(tf), manip_task_execution::TagPerception::yaw(tf))) :
                 Eigen::Vector3d(0.0, 0.0, 0.0);
             const int max_olhadas = pp_slot ? 1 : static_cast<int>(std::max<int64_t>(
                 1, this->get_parameter("stack_pre_observe_max_olhadas").as_int()));
@@ -4609,7 +3747,7 @@ private:
                     return false;
                 }
                 const Eigen::Vector3d target =
-                    framePosition(tf) + Eigen::Vector3d(0.0, 0.0, stackTcpZOffset(kind)) - recuo_furo;
+                    manip_task_execution::TagPerception::position(tf) + Eigen::Vector3d(0.0, 0.0, stackTcpZOffset(kind)) - recuo_furo;
                 manip_task_execution::ArmModel tcp2_model{};
                 tcp2_model.tcp_z = stack_pre_ik_tcp2_z_;
                 bool lida = false;       // leitura fresca nesta olhada
@@ -4629,12 +3767,12 @@ private:
                     q_pre[4] = pp_slot ?
                         std::remainder(
                         q_pre[0] + M_PI -
-                        ppYawCameraParaFrente(ppEixoParaFora(framePosition(tf), frameYaw(tf))),
+                        ppYawCameraParaFrente(ppEixoParaFora(manip_task_execution::TagPerception::position(tf), manip_task_execution::TagPerception::yaw(tf))),
                         2.0 * M_PI) :
-                        wristForCubeYaw(frameYaw(tf), q_pre[0], tilt_pre, currentFingerYaw(arm));
+                        wristForCubeYaw(manip_task_execution::TagPerception::yaw(tf), q_pre[0], tilt_pre, currentFingerYaw(arm));
                     publishStage(goal_handle, "stack_pre_observe_tcp2");
                     moved = true;
-                    if (!moveToJointTarget(arm, q_pre, "stack pre_observe tcp2 " + base_frame)) {
+                    if (!motion_->moveToJoints(arm, q_pre, "stack pre_observe tcp2 " + base_frame)) {
                         break;
                     }
                     {
@@ -4646,7 +3784,7 @@ private:
                         if (stackReadBase(
                                 base_frame, fresh, parou_tcp2, "stack pre_observe tcp2 " + base_frame))
                         {
-                            const Eigen::Vector3d d = framePosition(fresh) - framePosition(tf);
+                            const Eigen::Vector3d d = manip_task_execution::TagPerception::position(fresh) - manip_task_execution::TagPerception::position(tf);
                             RCLCPP_INFO(
                                 get_logger(),
                                 "[STACK] leitura de perto %d/%d (garra vazia): base moveu dx=%+.1f "
@@ -4729,13 +3867,13 @@ private:
         if (moved) {
             publishStage(goal_handle, "stack_pre_observe_return");
             std::array<double, 5> q_rest{};
-            const bool back_ok = namedPoseJoints(arm, "pegar_obj", q_rest) ?
-                moveToJointTargetJoints23First(arm, q_rest, "return pegar_obj after pre_observe") :
+            const bool back_ok = manip_task_execution::ArmMotion::namedPoseJoints(arm, "pegar_obj", q_rest) ?
+                motion_->moveJointsFirst(arm, q_rest, {1, 2}, "return pegar_obj after pre_observe") :
                 [&]() {
                     arm->setStartStateToCurrentState();
                     arm->setEndEffectorLink("tcp");
                     arm->setNamedTarget("pegar_obj");
-                    return planAndExecute(arm, "return pegar_obj after pre_observe");
+                    return motion_->planAndExecute(arm, "return pegar_obj after pre_observe");
                 }();
             if (!back_ok) {
                 RCLCPP_WARN(
@@ -4900,19 +4038,19 @@ private:
         } else {
             publishStage(goal_handle, "pp_procurando_slot");
             speak("Procurando o encaixe " + spokenTargetName(slot_frame));
-            waitForCameraStream("PLACE");
+            tags_->waitForCameraStream("PLACE");
             if (!stackReadBase(slot_frame, tf, std::nullopt, "pp detect " + slot_frame)) {
                 return StackOutcome::kBaseNotSeen;
             }
         }
-        const Eigen::Vector3d tag_p = framePosition(tf);
+        const Eigen::Vector3d tag_p = manip_task_execution::TagPerception::position(tf);
         if (tag_p.y() < 0.10) {
             RCLCPP_WARN(
                 get_logger(), "[PP] %s em y=%.3f (atras/sob o braco) - nao solto.",
                 slot_frame.c_str(), tag_p.y());
             return StackOutcome::kBaseNotSeen;
         }
-        const double tag_yaw = frameYaw(tf);
+        const double tag_yaw = manip_task_execution::TagPerception::yaw(tf);
         const Eigen::Vector3d fora = ppEixoParaFora(tag_p, tag_yaw);
         // TCP = face de cima do cubo. Soltura nominal: fundo do cubo
         // ref_drop_clearance acima do tampo (a tag do slot esta' no tampo).
@@ -4946,7 +4084,7 @@ private:
                 qn[4] = std::remainder(qn[0] + M_PI - yaw_garra, 2.0 * M_PI);
                 publishStage(goal_handle, etapa);
                 stack_arm_moved_ = true;
-                if (!moveToJointTarget(arm, qn, etapa + " " + slot_frame)) {
+                if (!motion_->moveToJoints(arm, qn, etapa + " " + slot_frame)) {
                     return 2;
                 }
                 q = qn;
@@ -5053,7 +4191,7 @@ private:
             desce * 1000.0, med.ok ? "visto" : "estimado",
             (med.ok ? med.alt : pp_altura_m_[n - 1]) * 1000.0);
         publishStage(goal_handle, "pp_descendo");
-        if (!moveToJointTarget(arm, q_final, "pp descend " + slot_frame)) {
+        if (!motion_->moveToJoints(arm, q_final, "pp descend " + slot_frame)) {
             return StackOutcome::kMoveFailed;
         }
         last_slot_decision_ = SlotDecision{"pp:" + slot_frame, table_pose, tcp_final, 0.0, std::nullopt};
@@ -5071,7 +4209,7 @@ private:
         gripper->setStartStateToCurrentState();
         gripper->setJointValueTarget(
             std::map<std::string, double>{{"manip_joint6", j6}, {"manip_joint7", j7}});
-        return planAndExecute(gripper, label);
+        return motion_->planAndExecute(gripper, label);
     }
 
     // =====================================================================
@@ -5138,7 +4276,7 @@ private:
         for (int empurroes = 0; ; ++empurroes) {
             // 1) Olhar.
             publishStage(goal_handle, "pp_ajuste_olhando");
-            if (!moveToJointTarget(arm, ctx.q_olhar, "pp ajuste olhar " + ctx.slot_frame)) {
+            if (!motion_->moveToJoints(arm, ctx.q_olhar, "pp ajuste olhar " + ctx.slot_frame)) {
                 RCLCPP_WARN(get_logger(), "[PP-AJUSTE] nao voltei a' pose de olhar - sem ajuste.");
                 return;
             }
@@ -5160,8 +4298,8 @@ private:
             // nao andou) e o ajuste e' feito mesmo dentro da tolerancia. Sem a tag
             // do slot E sem a do cubo (cubo tombado sobre ela): o cubo esta' sobre
             // a tag do slot.
-            const Eigen::Vector3d t = viu_slot ? framePosition(tf_slot) : ctx.tag_p;
-            const Eigen::Vector3d fora = viu_slot ? ppEixoParaFora(t, frameYaw(tf_slot)) : ctx.fora;   // robo -> tag
+            const Eigen::Vector3d t = viu_slot ? manip_task_execution::TagPerception::position(tf_slot) : ctx.tag_p;
+            const Eigen::Vector3d fora = viu_slot ? ppEixoParaFora(t, manip_task_execution::TagPerception::yaw(tf_slot)) : ctx.fora;   // robo -> tag
             const Eigen::Vector3d lado(-fora.y(), fora.x(), 0.0);
             const Eigen::Vector3d furo = t - tag_ate_furo * fora;
             if (!viu_cubo && viu_slot) {
@@ -5171,7 +4309,7 @@ private:
                 return;
             }
             // 2) Erro do cubo em relacao ao furo.
-            const Eigen::Vector3d c = viu_cubo ? framePosition(tf_cubo) : t;
+            const Eigen::Vector3d c = viu_cubo ? manip_task_execution::TagPerception::position(tf_cubo) : t;
             Eigen::Vector3d d = c - furo;
             d.z() = 0.0;
             double e_tag = d.dot(fora);   // + = mais perto da tag do slot
@@ -5277,25 +4415,25 @@ private:
                 return;
             }
             publishStage(goal_handle, "pp_ajuste_descendo");
-            if (!moveToJointTarget(arm, q_pre, "pp ajuste pre " + ctx.slot_frame) ||
-                !moveToJointTarget(arm, q_baixo, "pp ajuste desce " + ctx.slot_frame))
+            if (!motion_->moveToJoints(arm, q_pre, "pp ajuste pre " + ctx.slot_frame) ||
+                !motion_->moveToJoints(arm, q_baixo, "pp ajuste desce " + ctx.slot_frame))
             {
                 RCLCPP_WARN(get_logger(), "[PP-AJUSTE] nao desci sobre o furo - sem ajuste.");
-                (void)moveToJointTarget(arm, q_pre, "pp ajuste sobe (falha)");
+                (void)motion_->moveToJoints(arm, q_pre, "pp ajuste sobe (falha)");
                 // Toda aberta os dedos esbarram nos vizinhos ao recolher.
                 gripper->setStartStateToCurrentState();
                 gripper->setNamedTarget("gripper_open");
-                (void)planAndExecute(gripper, "pp ajuste reabrir normal");
+                (void)motion_->planAndExecute(gripper, "pp ajuste reabrir normal");
                 return;
             }
             // 5) Qual dedo esta' do lado +eixo: pelo TF dos dedos (frame do IK).
             bool esquerdo_lado_mais = false;
             try {
-                const auto pl = tf_buffer_->lookupTransform(
+                const auto pl = tags_->tfBuffer()->lookupTransform(
                     ik_reference_frame_, "finger_left", tf2::TimePointZero, tf2::durationFromSec(0.5));
-                const auto pr = tf_buffer_->lookupTransform(
+                const auto pr = tags_->tfBuffer()->lookupTransform(
                     ik_reference_frame_, "finger_right", tf2::TimePointZero, tf2::durationFromSec(0.5));
-                esquerdo_lado_mais = (framePosition(pl) - framePosition(pr)).dot(eixo) > 0.0;
+                esquerdo_lado_mais = (manip_task_execution::TagPerception::position(pl) - manip_task_execution::TagPerception::position(pr)).dot(eixo) > 0.0;
             } catch (const tf2::TransformException & ex) {
                 // Sem TF: pela FK, dedo esquerdo no -X do TCP (URDF: junta 6 em x=-0.0252).
                 Eigen::Vector3d p;
@@ -5334,13 +4472,13 @@ private:
             publishStage(goal_handle, "pp_ajuste_soltando");
             gripper->setStartStateToCurrentState();
             gripper->setNamedTarget("gripper_open");
-            if (!planAndExecute(gripper, "pp ajuste abrir")) {
+            if (!motion_->planAndExecute(gripper, "pp ajuste abrir")) {
                 RCLCPP_WARN(get_logger(), "[PP-AJUSTE] a garra nao reabriu - subindo assim mesmo.");
             }
             if (cancellationRequested()) {
                 return;
             }
-            if (!moveToJointTarget(arm, q_pre, "pp ajuste sobe " + ctx.slot_frame)) {
+            if (!motion_->moveToJoints(arm, q_pre, "pp ajuste sobe " + ctx.slot_frame)) {
                 RCLCPP_WARN(get_logger(), "[PP-AJUSTE] nao subi depois do ajuste - recolhendo direto.");
                 return;
             }
@@ -5391,20 +4529,6 @@ private:
         return manip_task_execution::computeWristForCubeYaw(tag_yaw, q1, tilt);
     }
 
-    static double frameYaw(const geometry_msgs::msg::TransformStamped & tf)
-    {
-        return manip_task_execution::projectedFrameYaw(
-            Eigen::Quaterniond(
-                tf.transform.rotation.w, tf.transform.rotation.x,
-                tf.transform.rotation.y, tf.transform.rotation.z).toRotationMatrix());
-    }
-
-    static Eigen::Vector3d framePosition(const geometry_msgs::msg::TransformStamped & tf)
-    {
-        return Eigen::Vector3d(
-            tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z);
-    }
-
     std::chrono::milliseconds verifyTimeout() const
     {
         return std::chrono::milliseconds(std::max(300, precision_verify_timeout_ms_));
@@ -5430,7 +4554,7 @@ private:
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget(pose);
             moved = true;
-            if (!planAndExecute(arm, stage_prefix + " search " + pose)) {
+            if (!motion_->planAndExecute(arm, stage_prefix + " search " + pose)) {
                 return false;
             }
             const rclcpp::Time parou = this->get_clock()->now();
@@ -5631,7 +4755,7 @@ private:
             }
             if (ok) {
                 q[4] = manip_task_execution::computeWristForCubeYaw(yaw_hint, q[0], tilt_ok);
-                if (!moveToJointTarget(arm, q, "verify pose over " + cube_frame)) {
+                if (!motion_->moveToJoints(arm, q, "verify pose over " + cube_frame)) {
                     return obs;
                 }
                 not_before = this->get_clock()->now();
@@ -5653,8 +4777,8 @@ private:
             return obs;
         }
         obs.seen = true;
-        obs.p = framePosition(tf);
-        obs.yaw = frameYaw(tf);
+        obs.p = manip_task_execution::TagPerception::position(tf);
+        obs.yaw = manip_task_execution::TagPerception::yaw(tf);
         return obs;
     }
 
@@ -5688,39 +4812,39 @@ private:
         q_lift[4] = q_final[4];
         publishStage(goal_handle, stage_prefix + "_regrasp");
         speak("Pegando o cubo de volta");
-        if (!moveToJointTarget(arm, q_lift, stage_prefix + " regrasp pre-pose")) {
+        if (!motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp pre-pose")) {
             return RegraspResult::kMoveFailed;
         }
-        if (!moveToJointTarget(arm, q_final, stage_prefix + " regrasp descend")) {
+        if (!motion_->moveToJoints(arm, q_final, stage_prefix + " regrasp descend")) {
             return RegraspResult::kMoveFailed;
         }
-        std::optional<GripperEffortSample> baseline;
-        if (verify_grasp_effort_) {
-            baseline = waitForFreshGripperEffort(std::chrono::milliseconds(600));
+        std::optional<manip_task_execution::GripperEffort::Sample> baseline;
+        if (effort_->enabled()) {
+            baseline = effort_->waitFresh(std::chrono::milliseconds(600));
         }
         gripper->setStartStateToCurrentState();
         gripper->setNamedTarget("gripper_close");
-        if (!planAndExecute(gripper, stage_prefix + " regrasp close")) {
+        if (!motion_->planAndExecute(gripper, stage_prefix + " regrasp close")) {
             return RegraspResult::kMoveFailed;
         }
-        if (verify_grasp_effort_) {
+        if (effort_->enabled()) {
             if (!baseline) {
                 RCLCPP_WARN(
                     get_logger(),
                     "[%s] sem telemetria de esforco na re-pega - assumindo que peguei.",
                     stage_prefix.c_str());
-            } else if (!verifyGraspByEffort(*baseline, stage_prefix + "-REGRASP")) {
+            } else if (!effort_->verifyGrasp(*baseline, stage_prefix + "-REGRASP")) {
                 RCLCPP_WARN(
                     get_logger(), "[%s] a garra fechou sem o cubo - reabrindo.", stage_prefix.c_str());
                 speak("!Nao consegui pegar o cubo de volta");
                 gripper->setStartStateToCurrentState();
                 gripper->setNamedTarget("gripper_open");
-                (void)planAndExecute(gripper, stage_prefix + " regrasp reopen");
-                (void)moveToJointTarget(arm, q_lift, stage_prefix + " regrasp lift (vazio)");
+                (void)motion_->planAndExecute(gripper, stage_prefix + " regrasp reopen");
+                (void)motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp lift (vazio)");
                 return RegraspResult::kNotGrabbed;
             }
         }
-        if (!moveToJointTarget(arm, q_lift, stage_prefix + " regrasp lift")) {
+        if (!motion_->moveToJoints(arm, q_lift, stage_prefix + " regrasp lift")) {
             return RegraspResult::kMoveFailedHolding;
         }
         return RegraspResult::kHolding;
@@ -5779,10 +4903,10 @@ private:
             q_final[0], q_final[1], q_final[2], q_final[3], q_final[4]);
         publishStage(goal_handle, stage);
         stack_arm_moved_ = true;
-        if (!moveToJointTarget(arm, q_lift, stage + " pre-pose")) {
+        if (!motion_->moveToJoints(arm, q_lift, stage + " pre-pose")) {
             return DropResult::kMoveFailed;
         }
-        if (!moveToJointTarget(arm, q_final, stage + " descend")) {
+        if (!motion_->moveToJoints(arm, q_final, stage + " descend")) {
             return DropResult::kMoveFailed;
         }
         Eigen::Vector3d actual = cmd;
@@ -5803,14 +4927,14 @@ private:
         // 2026-11-17 (pedido do operador): na ENTREGA nunca gripper_full_open,
         // so' gripper_open (os dedos largos esbarram nos vizinhos).
         gripper->setNamedTarget("gripper_open");
-        if (!planAndExecute(gripper, stage + " open gripper")) {
+        if (!motion_->planAndExecute(gripper, stage + " open gripper")) {
             return DropResult::kGripperFailed;
         }
         cube_left_on_table_ = true;
         if (!sleepInterruptibly(std::chrono::milliseconds(std::max(0, stack_settle_ms_) / 2))) {
             return DropResult::kLiftFailed;
         }
-        if (!moveToJointTarget(arm, q_lift, stage + " lift after release")) {
+        if (!motion_->moveToJoints(arm, q_lift, stage + " lift after release")) {
             return DropResult::kLiftFailed;
         }
         return DropResult::kDone;
@@ -6051,7 +5175,7 @@ private:
         double * z_out) const
     {
         std::array<double, 5> q{};
-        if (!namedPoseJoints(arm, table_pose, q)) {
+        if (!manip_task_execution::ArmMotion::namedPoseJoints(arm, table_pose, q)) {
             return false;
         }
         Eigen::Vector3d p;
@@ -6150,11 +5274,11 @@ private:
         } else {
         publishStage(goal_handle, "container_detecting");
         speak("~Procurando o container " + cor);
-        waitForCameraStream("PLACE");
+        tags_->waitForCameraStream("PLACE");
 
         const auto detect_timeout = std::chrono::milliseconds(
             static_cast<int>(std::max(0.2, container_detect_timeout_sec_) * 1000.0));
-        bool seen = waitForTagTransform(
+        bool seen = tags_->waitFresh(
             ik_reference_frame_, frame, tf, detect_timeout,
             std::chrono::milliseconds(200), "container detect " + frame);
         if (!seen && container_search_lateral_) {
@@ -6171,13 +5295,13 @@ private:
                 arm->setEndEffectorLink("tcp");
                 arm->setNamedTarget(pose);
                 container_arm_moved_ = true;
-                if (!planAndExecute(arm, std::string("container search ") + pose)) {
+                if (!motion_->planAndExecute(arm, std::string("container search ") + pose)) {
                     return StackOutcome::kMoveFailed;
                 }
                 if (!sleepInterruptibly(std::chrono::milliseconds(800))) {
                     return StackOutcome::kMoveFailed;
                 }
-                if (waitForTagTransform(
+                if (tags_->waitFresh(
                         ik_reference_frame_, frame, tf, search_timeout,
                         std::chrono::milliseconds(200), std::string("container search ") + pose))
                 {
@@ -6204,13 +5328,13 @@ private:
             arm->setNamedTarget(
                 tf.transform.translation.x > 0.0 ? "tag_direita" : "tag_esquerda");
             container_arm_moved_ = true;
-            if (!planAndExecute(arm, "container go tag_lateral")) {
+            if (!motion_->planAndExecute(arm, "container go tag_lateral")) {
                 return StackOutcome::kMoveFailed;
             }
             if (!sleepInterruptibly(std::chrono::milliseconds(1000))) {
                 return StackOutcome::kMoveFailed;
             }
-            if (!waitForTagTransform(
+            if (!tags_->waitFresh(
                     ik_reference_frame_, frame, tf,
                     std::chrono::milliseconds(3000), std::chrono::milliseconds(200),
                     "container final " + frame))
@@ -6339,10 +5463,10 @@ private:
         // estao certas. 1) base e punho (j1, j4, j5) com o braco na altura
         // atual; 2) j2+j3 ate' a pose de ELEVACAO (mesmo x,y, +stack_pre_lift_m
         // acima do alvo); 3) descida vertical curta ate' o alvo.
-        if (!moveToJointTargetJoints23Last(arm, q_lift, "container above " + frame)) {
+        if (!motion_->moveJointsLast(arm, q_lift, {1, 2}, "container above " + frame)) {
             return StackOutcome::kMoveFailed;
         }
-        if (!moveToJointTarget(arm, q, "container descend " + frame)) {
+        if (!motion_->moveToJoints(arm, q, "container descend " + frame)) {
             return StackOutcome::kMoveFailed;
         }
 
@@ -6362,7 +5486,7 @@ private:
                           : (std::to_string(err_xy * 100.0).substr(0, 4) + " cm em xy, " +
                              std::to_string(err_z * 100.0).substr(0, 4) + " cm em z").c_str(),
                 container_arrival_tolerance_m_ * 100.0, container_arrival_z_tolerance_m_ * 100.0);
-            (void)moveToJointTarget(arm, q_lift, "container back up (arrival)");
+            (void)motion_->moveToJoints(arm, q_lift, "container back up (arrival)");
             return StackOutcome::kNoIk;
         }
 
@@ -6583,7 +5707,7 @@ private:
                     arm->setStartStateToCurrentState();
                     arm->setEndEffectorLink("tcp");
                     arm->setNamedTarget("pegar_obj");
-                    if (!planAndExecute(arm, "stack fallback return pegar_obj")) {
+                    if (!motion_->planAndExecute(arm, "stack fallback return pegar_obj")) {
                         last_place_failure_reason_ = "empilhar_falhou";
                         return false;
                     }
@@ -6647,7 +5771,7 @@ private:
                         arm->setStartStateToCurrentState();
                         arm->setEndEffectorLink("tcp");
                         arm->setNamedTarget("pegar_obj");
-                        if (!planAndExecute(arm, "container fallback return pegar_obj")) {
+                        if (!motion_->planAndExecute(arm, "container fallback return pegar_obj")) {
                             last_place_failure_reason_ = "container_falhou";
                             return false;
                         }
@@ -6719,7 +5843,7 @@ private:
                             arm->setStartStateToCurrentState();
                             arm->setEndEffectorLink("tcp");
                             arm->setNamedTarget("pegar_obj");
-                            if (!planAndExecute(arm, "surface fallback return pegar_obj")) {
+                            if (!motion_->planAndExecute(arm, "surface fallback return pegar_obj")) {
                                 last_place_failure_reason_ = "superficie_falhou";
                                 return false;
                             }
@@ -6740,8 +5864,8 @@ private:
             if (!isShelfPlaceTarget(table_pose)) {
                 // Mesa comum (pose unica): j2 por ultimo, como nos slots.
                 std::array<double, 5> q{};
-                if (namedPoseJoints(arm, table_pose, q)) {
-                    return moveToJointTargetJoint2Last(arm, q, "go " + table_pose);
+                if (manip_task_execution::ArmMotion::namedPoseJoints(arm, table_pose, q)) {
+                    return motion_->moveJointsLast(arm, q, {1}, "go " + table_pose);
                 }
             }
             arm->setStartStateToCurrentState();
@@ -6750,19 +5874,19 @@ private:
             if (isShelfPlaceTarget(table_pose)) {
                 return planAndExecuteShelfSlow(arm, "go " + table_pose);
             }
-            return planAndExecute(arm, "go " + table_pose);
+            return motion_->planAndExecute(arm, "go " + table_pose);
         }
 
         publishStage(goal_handle, "detecting_place_tag");
         speak("~Procurando o alvo de entrega " + spokenTargetName(table_pose));
-        waitForCameraStream("PLACE");
+        tags_->waitForCameraStream("PLACE");
 
         // 2026-08-17: TODO o fluxo TF do place roda no frame da base do
         // braco (ik_reference_frame_) — e o frame da IK custom, e o lookup
         // inicial ja era feito nele (o log antigo dizia base_footprint por
         // engano).
         geometry_msgs::msg::TransformStamped target_tf;
-        if (!waitForTagTransform(
+        if (!tags_->waitFresh(
                 ik_reference_frame_,
                 table_pose,
                 target_tf,
@@ -6794,12 +5918,12 @@ private:
 
             if (tag_x > 0.0) {
                 arm->setNamedTarget("tag_direita");
-                if (!planAndExecute(arm, "place go tag_direita")) {
+                if (!motion_->planAndExecute(arm, "place go tag_direita")) {
                     return false;
                 }
             } else {
                 arm->setNamedTarget("tag_esquerda");
-                if (!planAndExecute(arm, "place go tag_esquerda")) {
+                if (!motion_->planAndExecute(arm, "place go tag_esquerda")) {
                     return false;
                 }
             }
@@ -6809,7 +5933,7 @@ private:
             return false;
         }
 
-        if (!waitForTagTransform(
+        if (!tags_->waitFresh(
                 ik_reference_frame_,
                 table_pose,
                 target_tf,
@@ -6894,7 +6018,7 @@ private:
     {
         RCLCPP_WARN(get_logger(), "PLACE cancellation requested");
         cancel_requested_.store(true);
-        stopActiveMotion();
+        motion_->stop();
         return rclcpp_action::CancelResponse::ACCEPT;
     }
 
@@ -6920,17 +6044,17 @@ private:
         // deste execute ser destruido. (Hipotese: nao deu para tirar a pilha do processo.)
         std::lock_guard<std::mutex> escopo_do_execute(execute_scope_mutex_);
         ExecutionGuard execution_guard(*this);
-        publishPlaceActive(true);
+        status_->active(true);
         const auto goal = goal_handle->get_goal();
         {
             std::string destino;
             if (!goal->container_color.empty()) {
                 destino = " no container " + containerColorPt(goal->container_color);
             } else if (!goal->stack_on.empty()) {
-                destino = " em cima de " + tagLabelName(goal->stack_on);
+                destino = " em cima de " + manip_task_execution::tagLabelName(goal->stack_on);
             }
-            publishTaskLabel(
-                "COLOCANDO " + tagLabelName(goal->tag_frame) + destino +
+            status_->label(
+                "COLOCANDO " + manip_task_execution::tagLabelName(goal->tag_frame) + destino +
                 (goal->ws.empty() ? std::string() : "  |  " + goal->ws));
         }
 
@@ -7038,8 +6162,8 @@ private:
         }
         speak("~Objeto localizado no " + spokenTargetName(container_pose));
 
-        auto arm = interfaceFor("arm");
-        auto gripper = interfaceFor("gripper");
+        auto arm = motion_->interfaceFor("arm");
+        auto gripper = motion_->interfaceFor("gripper");
         if (!arm || !gripper) {
             result->success = false;
             result->message =
@@ -7048,7 +6172,7 @@ private:
             finish_failure(result->message);
             return;
         }
-        setActiveInterfaces(arm, gripper);
+        motion_->setActive(arm, gripper);
         publishContainerPlaneZ(arm, goal);
 
         arm->setPoseReferenceFrame("base_footprint");
@@ -7191,133 +6315,6 @@ private:
     }
 
 
-    void onDynamicJointState(
-        const control_msgs::msg::DynamicJointState::SharedPtr message)
-    {
-        std::optional<double> motor6_effort;
-        std::optional<double> motor7_effort;
-        for (size_t i = 0; i < message->joint_names.size(); ++i) {
-            if (i >= message->interface_values.size()) {
-                break;
-            }
-            const auto & joint_name = message->joint_names[i];
-            if (joint_name != "manip_joint6" && joint_name != "manip_joint7") {
-                continue;
-            }
-            const auto & interface_value = message->interface_values[i];
-            for (size_t j = 0; j < interface_value.interface_names.size(); ++j) {
-                if (j >= interface_value.values.size()) {
-                    break;
-                }
-                if (interface_value.interface_names[j] != "effort") {
-                    continue;
-                }
-                if (joint_name == "manip_joint6") {
-                    motor6_effort = interface_value.values[j];
-                } else {
-                    motor7_effort = interface_value.values[j];
-                }
-                break;
-            }
-        }
-        if (!motor6_effort || !motor7_effort) {
-            return;
-        }
-        std::lock_guard<std::mutex> lock(effort_mutex_);
-        motor6_effort_ = *motor6_effort;
-        motor7_effort_ = *motor7_effort;
-        effort_update_time_ = std::chrono::steady_clock::now();
-        ++effort_update_sequence_;
-        effort_available_ = true;
-    }
-
-    struct GripperEffortSample
-    {
-        double motor6{0.0};
-        double motor7{0.0};
-        std::uint64_t sequence{0};
-    };
-
-    std::optional<GripperEffortSample> getFreshGripperEffort()
-    {
-        std::lock_guard<std::mutex> lock(effort_mutex_);
-        if (!effort_available_) {
-            return std::nullopt;
-        }
-        const auto age = std::chrono::steady_clock::now() - effort_update_time_;
-        if (age > std::chrono::duration<double>(grasp_effort_max_age_)) {
-            return std::nullopt;
-        }
-        return GripperEffortSample{
-            std::abs(motor6_effort_),
-            std::abs(motor7_effort_),
-            effort_update_sequence_};
-    }
-
-    std::optional<GripperEffortSample> waitForFreshGripperEffort(
-        const std::chrono::milliseconds timeout)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return std::nullopt;
-            }
-            const auto sample = getFreshGripperEffort();
-            if (sample) {
-                return sample;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(20));
-        }
-        return std::nullopt;
-    }
-
-    bool verifyGraspByEffort(
-        const GripperEffortSample & baseline,
-        const std::string & cycle_name)
-    {
-        const auto deadline =
-            std::chrono::steady_clock::now() +
-            std::chrono::duration<double>(grasp_effort_sample_duration_);
-        double motor6_sum = 0.0;
-        double motor7_sum = 0.0;
-        size_t sample_count = 0;
-        std::uint64_t last_sequence = baseline.sequence;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (cancellationRequested()) {
-                return false;
-            }
-            const auto sample = getFreshGripperEffort();
-            if (sample && sample->sequence != last_sequence) {
-                motor6_sum += sample->motor6;
-                motor7_sum += sample->motor7;
-                ++sample_count;
-                last_sequence = sample->sequence;
-            }
-            rclcpp::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (sample_count == 0) {
-            RCLCPP_ERROR(
-                get_logger(),
-                "[%s] verificacao de garra falhou: sem amostras de esforco",
-                cycle_name.c_str());
-            return false;
-        }
-        const double m6_avg = motor6_sum / static_cast<double>(sample_count);
-        const double m7_avg = motor7_sum / static_cast<double>(sample_count);
-        const bool m6_loaded =
-            m6_avg >= grasp_min_effort_nm_ &&
-            (m6_avg - baseline.motor6) >= grasp_min_effort_increase_nm_;
-        const bool m7_loaded =
-            m7_avg >= grasp_min_effort_nm_ &&
-            (m7_avg - baseline.motor7) >= grasp_min_effort_increase_nm_;
-        RCLCPP_INFO(
-            get_logger(),
-            "[%s] place grasp effort: M6 base=%.3f avg=%.3f; M7 base=%.3f "
-            "avg=%.3f; samples=%zu",
-            cycle_name.c_str(), baseline.motor6, m6_avg,
-            baseline.motor7, m7_avg, sample_count);
-        return m6_loaded && m7_loaded;
-    }
 
     /// Fila de alcance (2026-08-28): o alvo (container/pilha) esta fora do
     /// alcance e o cubo ainda esta na garra — devolve-o ao container de
@@ -7348,7 +6345,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pegar_obj");
-            if (!planAndExecute(arm, "return cube: pegar_obj")) {
+            if (!motion_->planAndExecute(arm, "return cube: pegar_obj")) {
                 return false;
             }
         }
@@ -7357,7 +6354,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pre_container");
-        if (!planAndExecute(arm, "return cube: pre_container")) {
+        if (!motion_->planAndExecute(arm, "return cube: pre_container")) {
             return false;
         }
 
@@ -7365,7 +6362,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget(container_pose);
-        if (!planAndExecute(arm, "return cube: " + container_pose)) {
+        if (!motion_->planAndExecute(arm, "return cube: " + container_pose)) {
             return false;
         }
 
@@ -7375,7 +6372,7 @@ private:
         // empilhar e ao olhar o container da mesa. No pote de bordo
         // os dedos largos esbarram nos vizinhos: volta a gripper_open.
         gripper->setNamedTarget("gripper_open");
-        if (!planAndExecute(gripper, "return cube: open gripper")) {
+        if (!motion_->planAndExecute(gripper, "return cube: open gripper")) {
             RCLCPP_ERROR(
                 get_logger(),
                 "[PLACE] a garra nao abriu dentro do %s — o bloco pode continuar na garra.",
@@ -7386,13 +6383,13 @@ private:
         // padrao da saida do container da mesa): garra ainda carregada
         // depois de abrir = o bloco pode nao ter ficado no pote. Apenas
         // WARN — nada aqui reprova a devolucao.
-        if (verify_grasp_effort_) {
-            const auto sample = waitForFreshGripperEffort(std::chrono::milliseconds(600));
+        if (effort_->enabled()) {
+            const auto sample = effort_->waitFresh(std::chrono::milliseconds(600));
             if (sample) {
-                GripperEffortSample zero = *sample;
+                manip_task_execution::GripperEffort::Sample zero = *sample;
                 zero.motor6 = 0.0;
                 zero.motor7 = 0.0;
-                if (verifyGraspByEffort(zero, "RETURN-CUBE")) {
+                if (effort_->verifyGrasp(zero, "RETURN-CUBE")) {
                     RCLCPP_WARN(
                         get_logger(),
                         "[PLACE] esforco da garra ainda alto depois de abrir no %s — o bloco "
@@ -7410,7 +6407,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pre_container");
-        if (!planAndExecute(arm, "return cube: pre_container (saida)")) {
+        if (!motion_->planAndExecute(arm, "return cube: pre_container (saida)")) {
             return false;
         }
 
@@ -7418,7 +6415,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pegar_obj");
-        if (!planAndExecute(arm, "return cube: pegar_obj (final)")) {
+        if (!motion_->planAndExecute(arm, "return cube: pegar_obj (final)")) {
             return false;
         }
         RCLCPP_INFO(
@@ -7451,7 +6448,7 @@ private:
                 arm->setStartStateToCurrentState();
                 arm->setEndEffectorLink("tcp");
                 arm->setNamedTarget("pegar_obj");
-                if (planAndExecute(arm, "go pegar_obj (observar mesa)")) {
+                if (motion_->planAndExecute(arm, "go pegar_obj (observar mesa)")) {
                     std::string enum_error;
                     const auto candidates = enumerateTableSlots(arm, table_pose, &enum_error);
                     if (!candidates.empty()) {
@@ -7485,7 +6482,7 @@ private:
         // em gripper_open.
         const bool garra_larga = !goal->stack_on.empty() || !goal->container_color.empty();
         gripper->setNamedTarget(garra_larga ? "gripper_full_open" : "gripper_open");
-        if (!planAndExecute(gripper, "open gripper")) {
+        if (!motion_->planAndExecute(gripper, "open gripper")) {
             return false;
         }
         if (stack_observe_before_pick_ && !goal->stack_on.empty() &&
@@ -7519,7 +6516,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pegar_obj");
-            if (planAndExecute(arm, "go pegar_obj (olhar o container)")) {
+            if (motion_->planAndExecute(arm, "go pegar_obj (olhar o container)")) {
                 container_arm_moved_ = false;
                 const StackOutcome out = placeIntoContainer(
                     arm, goal->container_color, table_pose, goal_handle, /*dry_run=*/true);
@@ -7551,11 +6548,11 @@ private:
         // 2026-11-26 (operador): a garra volta a gripper_open NO CAMINHO para o
         // pre_container (arm_with_gripper). Sem o grupo, ou se falhar: como antes.
         publishStage(goal_handle, "going_pre_container");
-        if (!moveArmWithGripper("pre_container", "go pre_container")) {
+        if (!motion_->moveArmWithGripper("pre_container", "go pre_container")) {
             publishStage(goal_handle, "gripper_open_before_pre_container");
             gripper->setStartStateToCurrentState();
             gripper->setNamedTarget("gripper_open");
-            if (!planAndExecute(gripper, "gripper_open antes do pre_container")) {
+            if (!motion_->planAndExecute(gripper, "gripper_open antes do pre_container")) {
                 RCLCPP_WARN(get_logger(), "[PLACE] garra nao voltou a gripper_open antes do pre_container — sigo.");
             }
 
@@ -7563,7 +6560,7 @@ private:
             arm->setStartStateToCurrentState();
             arm->setEndEffectorLink("tcp");
             arm->setNamedTarget("pre_container");
-            if (!planAndExecute(arm, "go pre_container")) {
+            if (!motion_->planAndExecute(arm, "go pre_container")) {
                 return false;
             }
         }
@@ -7572,13 +6569,13 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget(container_pose);
-        if (!planAndExecute(arm, "go " + container_pose)) {
+        if (!motion_->planAndExecute(arm, "go " + container_pose)) {
             return false;
         }
 
-        std::optional<GripperEffortSample> effort_before_close;
-        if (verify_grasp_effort_ && verify_container_grasp_) {
-            effort_before_close = waitForFreshGripperEffort(
+        std::optional<manip_task_execution::GripperEffort::Sample> effort_before_close;
+        if (effort_->enabled() && verify_container_grasp_) {
+            effort_before_close = effort_->waitFresh(
                 std::chrono::milliseconds(600));
             if (!effort_before_close) {
                 last_place_failure_reason_ = "sem_telemetria_garra";
@@ -7590,22 +6587,22 @@ private:
         publishStage(goal_handle, "closing_gripper");
         gripper->setStartStateToCurrentState();
         gripper->setNamedTarget("gripper_close");
-        if (!planAndExecute(gripper, "close gripper")) {
+        if (!motion_->planAndExecute(gripper, "close gripper")) {
             last_place_failure_reason_ = "garra_nao_fechou";
             return false;
         }
 
         // Item 2.4: garra fechou no VAZIO dentro do container? Reabrir e
         // falhar com causa distinta — sem sucesso fantasma e sem setEmpty.
-        if (verify_grasp_effort_ && verify_container_grasp_) {
+        if (effort_->enabled() && verify_container_grasp_) {
             publishStage(goal_handle, "verifying_grasp");
             speak("~Conferindo o bloco pela garra");
-            if (!verifyGraspByEffort(*effort_before_close, "PLACE")) {
+            if (!effort_->verifyGrasp(*effort_before_close, "PLACE")) {
                 last_place_failure_reason_ = "garra_vazia_no_container";
                 speak("!Falha: a garra nao achou o bloco no container");
                 gripper->setStartStateToCurrentState();
                 gripper->setNamedTarget("gripper_open");
-                (void)planAndExecute(gripper, "reopen after empty container grasp");
+                (void)motion_->planAndExecute(gripper, "reopen after empty container grasp");
                 return false;
             }
             speak("!Bloco na garra");
@@ -7615,7 +6612,7 @@ private:
         arm->setStartStateToCurrentState();
         arm->setEndEffectorLink("tcp");
         arm->setNamedTarget("pre_container");
-        if (!planAndExecute(arm, "return pre_container")) {
+        if (!motion_->planAndExecute(arm, "return pre_container")) {
             last_place_failure_reason_ = "falha_com_bloco_na_garra";
             return false;
         }
@@ -7627,13 +6624,13 @@ private:
         if (!isShelfPlaceTarget(table_pose)) {
             publishStage(goal_handle, "going_pegar_obj");
             std::array<double, 5> q_home{};
-            const bool home_ok = namedPoseJoints(arm, "pegar_obj", q_home) ?
-                moveToJointTargetJoint1Last(arm, q_home, "go pegar_obj") :
+            const bool home_ok = manip_task_execution::ArmMotion::namedPoseJoints(arm, "pegar_obj", q_home) ?
+                motion_->moveJointsLast(arm, q_home, {0}, "go pegar_obj") :
                 [&]() {
                     arm->setStartStateToCurrentState();
                     arm->setEndEffectorLink("tcp");
                     arm->setNamedTarget("pegar_obj");
-                    return planAndExecute(arm, "go pegar_obj");
+                    return motion_->planAndExecute(arm, "go pegar_obj");
                 }();
             if (!home_ok) {
                 last_place_failure_reason_ = "falha_com_bloco_na_garra";
@@ -7684,7 +6681,7 @@ private:
                 }
                 gripper->setNamedTarget("gripper_open");
             }
-            if (!planAndExecute(gripper, "open gripper final")) {
+            if (!motion_->planAndExecute(gripper, "open gripper final")) {
                 last_place_failure_reason_ = "garra_nao_abriu_no_destino";
                 return false;
             }
@@ -7711,9 +6708,9 @@ private:
         if (container_exit_pending_) {
             container_exit_pending_ = false;
             if (container_close_gripper_on_exit_) {
-                std::optional<GripperEffortSample> base;
-                if (verify_grasp_effort_) {
-                    base = waitForFreshGripperEffort(std::chrono::milliseconds(600));
+                std::optional<manip_task_execution::GripperEffort::Sample> base;
+                if (effort_->enabled()) {
+                    base = effort_->waitFresh(std::chrono::milliseconds(600));
                 }
                 publishStage(goal_handle, "container_closing_gripper");
                 gripper->setStartStateToCurrentState();
@@ -7721,9 +6718,9 @@ private:
                     {"manip_joint6", container_exit_gripper_position_},
                     {"manip_joint7", container_exit_gripper_position_}};
                 gripper->setJointValueTarget(jt);
-                if (!planAndExecute(gripper, "close gripper after container release")) {
+                if (!motion_->planAndExecute(gripper, "close gripper after container release")) {
                     RCLCPP_WARN(get_logger(), "[CONTAINER] garra nao fechou apos soltar — saindo assim mesmo.");
-                } else if (verify_grasp_effort_ && base) {
+                } else if (effort_->enabled() && base) {
                     // Receio do operador (25/08): fechar pode pegar o bloco de
                     // volta. O esforco da garra denuncia: se carregou, reabre
                     // (o bloco cai de novo no container) e sai com a garra aberta.
@@ -7731,10 +6728,10 @@ private:
                     // So' o valor ABSOLUTO conta: a leitura de base logo apos
                     // abrir ainda pode trazer o esforco da pega anterior
                     // (1,09 Nm visto em 25/08) e mascarar uma re-pega.
-                    GripperEffortSample zero = *base;
+                    manip_task_execution::GripperEffort::Sample zero = *base;
                     zero.motor6 = 0.0;
                     zero.motor7 = 0.0;
-                    if (verifyGraspByEffort(zero, "CONTAINER-EXIT")) {
+                    if (effort_->verifyGrasp(zero, "CONTAINER-EXIT")) {
                         RCLCPP_WARN(
                             get_logger(),
                             "[CONTAINER] a garra pegou o bloco de volta ao fechar — reabrindo e "
@@ -7742,21 +6739,21 @@ private:
                         speak("Peguei o bloco de volta, vou soltar de novo");
                         gripper->setStartStateToCurrentState();
                         gripper->setNamedTarget("gripper_open");
-                        (void)planAndExecute(gripper, "reopen after regrasp in container");
+                        (void)motion_->planAndExecute(gripper, "reopen after regrasp in container");
                     }
                 }
             }
             if (stack_lift_q_) {
                 publishStage(goal_handle, "container_lift_after_release");
-                if (!moveToJointTarget(arm, *stack_lift_q_, "container lift after release")) {
+                if (!motion_->moveToJoints(arm, *stack_lift_q_, "container lift after release")) {
                     RCLCPP_WARN(get_logger(), "[CONTAINER] subida vertical apos soltar falhou — recolhendo direto.");
                 }
                 stack_lift_q_.reset();
             }
             std::array<double, 5> q_rest{};
-            if (namedPoseJoints(arm, "pegar_obj", q_rest)) {
+            if (manip_task_execution::ArmMotion::namedPoseJoints(arm, "pegar_obj", q_rest)) {
                 publishStage(goal_handle, "returning_pegar_obj_final");
-                if (!moveToJointTargetJoints23First(arm, q_rest, "return pegar_obj after container")) {
+                if (!motion_->moveJointsFirst(arm, q_rest, {1, 2}, "return pegar_obj after container")) {
                     RCLCPP_ERROR(
                         get_logger(),
                         "Entrega no container concluida mas o retorno a pegar_obj falhou — "
@@ -7772,7 +6769,7 @@ private:
         // nao arrastar a pilha com a garra aberta. Melhor esforco.
         if (stack_lift_q_) {
             publishStage(goal_handle, "stack_lift_after_release");
-            if (!moveToJointTarget(arm, *stack_lift_q_, "stack lift after release")) {
+            if (!motion_->moveToJoints(arm, *stack_lift_q_, "stack lift after release")) {
                 RCLCPP_WARN(
                     get_logger(),
                     "[STACK] subida apos soltar falhou — recolhendo direto.");
@@ -7835,13 +6832,13 @@ private:
 
         publishStage(goal_handle, "returning_pegar_obj_final");
         std::array<double, 5> q_home{};
-        const bool home_ok = namedPoseJoints(arm, "pegar_obj", q_home) ?
-            moveToJointTargetJoint1Last(arm, q_home, "return pegar_obj") :
+        const bool home_ok = manip_task_execution::ArmMotion::namedPoseJoints(arm, "pegar_obj", q_home) ?
+            motion_->moveJointsLast(arm, q_home, {0}, "return pegar_obj") :
             [&]() {
                 arm->setStartStateToCurrentState();
                 arm->setEndEffectorLink("tcp");
                 arm->setNamedTarget("pegar_obj");
-                return planAndExecute(arm, "return pegar_obj");
+                return motion_->planAndExecute(arm, "return pegar_obj");
             }();
         if (!home_ok) {
             // Verificacao adversarial 2026-08-10: a entrega JA aconteceu (a
